@@ -261,7 +261,7 @@
             }
         }
         if (isBox && n) {
-            done(clearBackground(canvas, sum[0] / n, sum[1] / n, sum[2] / n));
+            done(null) //clearBackground(canvas, sum[0] / n, sum[1] / n, sum[2] / n));
             return;
         }
         var margin = Math.max(1, Math.round(Math.max(w, h) * 0.02));
