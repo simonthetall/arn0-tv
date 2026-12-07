@@ -24,6 +24,14 @@ window.BRANDS = [
     { key: 'twitch', match: /twitch/i, mark: 'twitch', bg: '#9146ff', fg: '#fff' },
     { key: 'tf1', match: /tf1/i, text: 'TF1+', bg: 'linear-gradient(135deg,#071a4d,#1d4ed8)', fg: '#fff' },
     { key: 'crunchyroll', match: /crunchyroll/i, mark: 'crunchyroll', bg: '#f47521', fg: '#fff' },
+	{ key: 'jellyfin', match: /jellyfin/i, mark: 'jellyfin', bg: '#000000', fg: '#fff' },
+	{ key: 'cbcgem', match: /gem/i, mark: 'cbcgem', bg: '#e70506', fg: '#fff' },
+	{ key: 'telustv', match: /telus/i, mark: 'telustv', bg: '#ffffff', fg: '#fff' },
+	{ key: 'plutotv', match: /plutotv/i, mark: 'plutotv', bg: '#000000', fg: '#fff' },
+	{ key: 'tubi', match: /tubi/i, mark: 'tubi', bg: '#500087', fg: '#fff' },
+	{ key: 'crave', match: /crave/i, mark: 'crave', bg: '#010742', fg: '#fff' },
+	{ key: 'litefin', match: /litefin/i, mark: 'litefin', bg: '#000000', fg: '#fff' },
+	{ key: 'stacktv', match: /global/i, mark: 'stacktv', bg: '#000000', fg: '#fff' },
 
     // Consoles / HDMI devices — `match` also drives logo-from-name on Rename.
     { key: 'hdmi1', match: /hdmi\s*1\b/i, mark: 'hdmi1', bg: 'linear-gradient(135deg,#1e293b,#334155)', fg: '#fff' },
