@@ -9,7 +9,7 @@
  *   OK       play / pause music
  *   Back     exit (chrome hidden or black: first key only reveals / wakes)
  *
- * Caption, music, and legend (tap / hold) fade out after idle; the clock stays on.
+ * Caption, music, and legend (tap / hold) fade after idle; the clock fades five seconds later.
  * While chrome is off, a new photo peeks its caption and a new track/station peeks
  * now-playing for a short flash (not the full Hide-text wait), then fade again. The clock
  * drifts horizontally at its own speed and range, sharing only the photo's direction.
@@ -75,19 +75,42 @@
     var VIEW_W = PanMath.VIEW_W;
     var VIEW_H = PanMath.VIEW_H;
     var PAN_SPEEDS = [
+        // Each leg lasts the photo interval times this factor.
         { key: 'slow', label: 'Slow', factor: 1.7 },
-        { key: 'normal', label: 'Normal', factor: 1 },
+        { key: 'normal', label: 'Normal', factor: 1.25 },
         { key: 'fast', label: 'Fast', factor: 0.5 }
     ];
     // Portrait zoom legs run slower than landscape pan (factor > 1).
     var ZOOM_LEG_FACTOR = 1.6;
     var HELD_LEG_MS = 90 * 1000;    // one leg of the drift when a single photo is held
     var FADE_MS = 2000;             // crossfade, also set as the default in the stylesheet
+    var CANVAS_TEXTURE_SETTLE_MS = 250; // safe fallback for TVs with a slow or uncertain compositor
+    var CANVAS_TEXTURE_FAST_SETTLE_MS = 200; // shave a little wait only after stable quick paint frames
+    var PORTRAIT_FADE_MIN_MS = 1700;
+    var PORTRAIT_FADE_MAX_MS = 2300; // 2 s median; add gentle variation only between portrait photos
+    var CLOCK_FADE_MS = 900;
+    // Lab (Settings -> Advanced -> Lab): a switch for a TV that has trouble with the canvas.
+    var RENDER_TEST = [
+        ['canvas-off', 'plain picture instead of the canvas (use this if the canvas gives problems)']
+    ];
+    var SLOW_DRAW_MS = 400;         // a canvas draw slower than this switches to the plain picture
+    var EDGE_FEATHER_PX = 4;        // portrait canvas: the left / right edge fades over this many pixels, because a hard edge zooming past whole pixels ticks
+    // Photos drift in a large tiled layer that shows moving lines on the TV, whatever the photo's
+    // size, so they are drawn on a canvas (portrait ones at the size of their largest zoom).
+    var canvasMode = false;         // set when the saver opens, so one open never mixes the two ways
+    var DECODE_MAX_MS = 1500;       // never hold a photo change longer than this waiting for a decode
+    var PRIME_MS = 50;              // fallback wait for a paint when requestAnimationFrame is missing
+    var PAINT_WAIT_MAX_MS = 800;   // the opening fade waits this long at most for the first photo
+    var CLOCK_FADE_DELAY_MS = 5000;
     var POLL_MS = 1000;
     var FALLBACK_DRIFT = PanMath.FALLBACK_DRIFT;
 
     var open = false;
     var returnTo = 'home';
+    var transitionTimer = 0;
+    var transitionDone = null;
+    var firstPhotoCb = null;
+    var instantFirst = false;       // the first photo after opening shows at once, not after a fade
     var lastInput = Date.now();
     var layers = [];
     var front = 0;              // which of the two photo layers is showing
@@ -101,10 +124,12 @@
     var panSign = 1;            // flipped on each leg, so the drift alternates direction
     var lastClockText = '';
     var dark = false;
+    var screenIsOff = false;    // the TV's screen was switched off through Vetro while the saver was black
     var chromeHidden = false;   // caption/music/legend faded; clock stays; next key reveals chrome
     var lastChromeAt = 0;       // last time chrome was shown or touched
     var captionPeekTimer = 0;   // brief description-only reveal while chrome-off
     var musicPeekTimer = 0;     // brief now-playing reveal on song/station change
+    var clockFadeTimer = 0;     // clock fades after chrome has been hidden for five seconds
     var advancing = false;      // one in-flight live takeNext (timer or remote)
     var shownKey = '';          // live polish may update caption after the photo is up
     var providerFlashTimer = 0;
@@ -142,6 +167,8 @@
     function photoEvery() { return option(PHOTO_EVERY, prefs().photoEvery, '75s'); }
     function darkAfter() { return option(DARK_AFTER, prefs().dark, '15m'); }
     function chromeHide() { return option(CHROME_HIDE, prefs().chromeHide, '20s'); }
+
+    function clockFades() { return prefs().clock !== 'keep'; }
 
     // Peek shorter than Hide text when that wait is long; never longer than Hide text.
     function peekMs() {
@@ -229,6 +256,10 @@
         return Math.max(8 * 1000, Math.round(base * panSpeed().factor));
     }
 
+    function retimePanLeg(flipMs, animMs, speedFactor) {
+        return PanMath.retimeLeg(flipMs, animMs, speedFactor, panSpeed().factor);
+    }
+
     /*
      * Every pose is one number u in [-1, 1]: landscape moves from corner(-1) to corner(+1);
      * portrait goes from focus-in (-1) to zoomed out (+1). The timing is linear, so a pose at
@@ -240,7 +271,89 @@
     }
 
     function sharpEl(layer) {
-        return layer.querySelector('.ss-photo-img');
+        return layer.querySelector(layer.classList.contains('ss-canvas') ? '.ss-photo-canvas' : '.ss-photo-img');
+    }
+
+    // Canvas mode: the photo is drawn once onto a canvas, which the TV composites as a single
+    // texture. A large <img> layer is drawn in tiles, and at fractional drift positions the tile
+    // edges can show as moving lines; a canvas has no tile edges.
+    function photoCanvas(layer) {
+        var cv = layer.querySelector('.ss-photo-canvas');
+        if (!cv) {
+            cv = document.createElement('canvas');
+            cv.className = 'ss-photo-canvas';
+            layer.appendChild(cv);
+        }
+        return cv;
+    }
+
+    function drawPhoto(layer, img, ow, oh, contain) {
+        var w = contain ? VIEW_W : (parseInt(layer.style.width, 10) || VIEW_W);
+        var h = contain ? VIEW_H : (parseInt(layer.style.height, 10) || VIEW_H);
+        var cv = photoCanvas(layer);
+        if (!cv.getContext) throw new Error('no canvas');
+        // Same fit as the <img> it replaces: cover for landscape, contain for portrait, centred.
+        var scale = contain ? Math.min(w / ow, h / oh) : Math.max(w / ow, h / oh);
+        var dw = ow * scale;
+        var dh = oh * scale;
+        if (contain) {
+            // Portrait: the canvas is only the photo, centred, not the whole screen (about 60% less
+            // memory). It zooms about its own centre, which is the screen centre either way.
+            cv.style.left = ((w - dw) / 2) + 'px';
+            cv.style.top = ((h - dh) / 2) + 'px';
+            cv.style.width = dw + 'px';
+            cv.style.height = dh + 'px';
+        } else {
+            cv.style.left = cv.style.top = cv.style.width = cv.style.height = '';
+        }
+        // A portrait photo is zoomed by the drift (up to drift.zoom), so its bitmap is drawn at that
+        // size (as far as the photo has pixels): the TV then only ever shrinks it. Drawn at 1x and
+        // stretched, the picture and its edges looked scaled.
+        var factor = 1;
+        if (contain) {
+            var zoomMax = (layer._drift && layer._drift.zoom) || 1;
+            factor = Math.max(factor, Math.min(zoomMax, 1 / scale));
+        }
+        cv.width = Math.round((contain ? dw : w) * factor);
+        cv.height = Math.round((contain ? dh : h) * factor);
+        var g = cv.getContext('2d');
+        if (!g) throw new Error('no 2d context');
+        g.imageSmoothingQuality = 'high';
+        if (!contain) {
+            g.drawImage(img, (cv.width - dw * factor) / 2, (cv.height - dh * factor) / 2,
+                dw * factor, dh * factor);
+            return;
+        }
+        g.drawImage(img, 0, 0, cv.width, cv.height);
+        // Fade the left and right edges to transparent so they blend into the blurred fill.
+        var fw = Math.min(cv.width / 4, EDGE_FEATHER_PX * factor);
+        g.globalCompositeOperation = 'destination-out';
+        var lg = g.createLinearGradient(0, 0, fw, 0);
+        lg.addColorStop(0, 'rgba(0,0,0,1)');
+        lg.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = lg;
+        g.fillRect(0, 0, fw, cv.height);
+        var rg = g.createLinearGradient(cv.width, 0, cv.width - fw, 0);
+        rg.addColorStop(0, 'rgba(0,0,0,1)');
+        rg.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = rg;
+        g.fillRect(cv.width - fw, 0, fw, cv.height);
+        g.globalCompositeOperation = 'source-over';
+    }
+
+    // The canvas is an optimisation of how the photo is drawn, never a requirement: if a TV cannot
+    // make one, fall back to the plain <img> for the rest of this open.
+    function canvasFallback(reason) {
+        canvasMode = false;
+        DevLog.log('Screen saver canvas: ' + reason + '; using the plain picture instead');
+    }
+
+    function releaseCanvas(layer) {
+        var cv = layer.querySelector('.ss-photo-canvas');
+        if (cv) {
+            cv.width = 0;
+            cv.height = 0;
+        }
     }
 
     // Writes a pose with no transition. Landscape moves the layer, portrait moves the sharp img.
@@ -323,7 +436,7 @@
     }
 
     // Independent position and speed; only the photo's horizontal direction is shared.
-    var CLOCK_DRIFT_MAX = 24;
+    var CLOCK_DRIFT_MAX = 48;
     var CLOCK_DRIFT_PX_PER_SECOND = 2;
     function clockTarget(layer, fromU, toU, currentX) {
         var d = driftOf(layer);
@@ -348,14 +461,18 @@
         return clockLeg.from + (clockLeg.to - clockLeg.from) * t;
     }
 
+    function setClockTransition(el, transform) {
+        el.style.transition = 'transform ' + transform + ', opacity ' + CLOCK_FADE_MS + 'ms linear';
+    }
+
     function clockHome() {
         clockLeg = null;
         var el = $('ss-clock');
         if (!el) return;
         var transform = el.style.transform;
-        if (el.style.transition === 'none' &&
+        if (el.style.transition === 'transform 0ms linear, opacity 900ms linear' &&
                 (transform === 'translate3d(0px, 0px, 0px)' || transform === 'translate3d(0,0,0)')) return;
-        el.style.transition = 'none';
+        setClockTransition(el, '0ms linear');
         el.style.transform = 'translate3d(0,0,0)';
         // No flush needed until a new animated leg is started by syncClockDrift.
     }
@@ -386,13 +503,13 @@
             el.style.transition = 'none';
             el.style.transform = 'translate3d(' + fromX + 'px,0,0)';
             void el.offsetWidth;
-            el.style.transition = travelMs > 0 ? 'transform ' + travelMs + 'ms linear' : 'none';
+            setClockTransition(el, (travelMs > 0 ? travelMs : 0) + 'ms linear');
             el.style.transform = 'translate3d(' + toX + 'px,0,0)';
             clockLeg = { from: fromX, to: toX, start: Date.now(), dur: travelMs };
             return;
         }
         var parkedX = currentX != null ? currentX : 0;
-        el.style.transition = 'none';
+        setClockTransition(el, '0ms linear');
         el.style.transform = 'translate3d(' + parkedX + 'px,0,0)';
         clockLeg = { from: parkedX, to: parkedX, start: Date.now(), dur: 0 };
     }
@@ -414,7 +531,7 @@
         if (contain && animMs == null) flip = Math.round(flip * ZOOM_LEG_FACTOR);
         nextPanAt = now + flip;
         var anim = Math.max(800, animMs != null ? animMs : flip);
-        layer._leg = { from: fromU, to: panSign, start: now, dur: anim };
+        layer._leg = { from: fromU, to: panSign, start: now, dur: anim, speedFactor: panSpeed().factor };
         // Opacity and transform on separate transitions — combining them on Tizen caused scan lines.
         if (contain) {
             layer.style.transition = 'opacity ' + FADE_MS + 'ms linear';
@@ -453,6 +570,7 @@
             toU: fz.toU,
             flipIn: fz.flipIn,
             animIn: fz.animIn,
+            speedFactor: fz.speedFactor,
             portrait: layer.classList.contains('contain')
         };
     }
@@ -461,8 +579,10 @@
     function continueFrozen(layer, fz) {
         applyPose(layer, fz.u);
         panSign = fz.toU;
-        if (fz.flipIn > 0) runPanLeg(fz.flipIn, fz.u, fz.animIn);
-        else startPan();
+        if (fz.flipIn > 0) {
+            var timing = retimePanLeg(fz.flipIn, fz.animIn, fz.speedFactor);
+            runPanLeg(timing.flipMs, fz.u, timing.animMs);
+        } else startPan();
     }
 
     // Same photo after Home: continue the frozen leg rather than resetting to a corner.
@@ -484,12 +604,157 @@
     var photoUrls = PhotoUtil.photoUrls;
     var orientedSize = PhotoUtil.orientedSize;
 
+    // Wait until the TV has decoded the picture. Without it a big layer becomes visible and starts
+    // to drift while its tiles are still being drawn, which shows as moving squares and lines.
+    function whenDecoded(img, done) {
+        var called = false;
+        function go() {
+            if (called) return;
+            called = true;
+            clearTimeout(timer);
+            done();
+        }
+        var timer = setTimeout(go, DECODE_MAX_MS);
+        if (img && typeof img.decode === 'function') {
+            try {
+                img.decode().then(go, go);
+                return;
+            } catch (e) { /* fall through to showing it now */ }
+        }
+        go();
+    }
+
+    function photoFadeMs(portrait, first) {
+        if (!portrait || first) return FADE_MS;
+        return Math.round(PORTRAIT_FADE_MIN_MS +
+            Math.random() * (PORTRAIT_FADE_MAX_MS - PORTRAIT_FADE_MIN_MS));
+    }
+
+    function setOpacityFade(el, duration) {
+        if (!el || !el.style) return;
+        var transitions = String(el.style.transition || '').split(',').map(function (item) {
+            return item.trim();
+        }).filter(function (item) {
+            return item && item !== 'none' && !/^opacity(?:\s|$)/.test(item);
+        });
+        transitions.push('opacity ' + duration + 'ms linear');
+        el.style.transition = transitions.join(', ');
+    }
+
+    // Wait for a layer image and its decode before revealing it. Portrait side fill may use a
+    // thumbnail first, then the full photo as a fallback; neither starts the fade until ready.
+    function waitForLayerImage(image, url, fallback, done) {
+        var finished = false;
+        function finish() {
+            if (finished) return;
+            finished = true;
+            image.onload = null;
+            image.onerror = null;
+            if (image.complete && image.naturalWidth) whenDecoded(image, done);
+            else done();
+        }
+        image.onload = finish;
+        image.onerror = function () {
+            if (fallback && image.getAttribute('src') !== fallback) {
+                image.src = fallback;
+                return;
+            }
+            finish();
+        };
+        image.src = url;
+        if (image.complete && image.naturalWidth) finish();
+    }
+
+    // The hidden layer keeps its drift animation and its decoded picture until they are dropped,
+    // which costs memory and compositor work on a 2 GB TV for nothing.
+    function releaseHidden(layer, fadeMs) {
+        clearTimeout(layer._release);
+        layer._release = setTimeout(function () {
+            layer._release = 0;
+            if (!open || layers[front] === layer) return;
+            var sharp = sharpEl(layer);
+            layer.style.transition = 'none';
+            layer.style.transform = layer.classList.contains('contain') ? 'none' : 'translate3d(0,0,0)';
+            if (sharp) {
+                sharp.style.transition = 'none';
+                sharp.style.transform = 'translate3d(0,0,0)';
+            }
+            layer._leg = null;
+            layer._frozen = null;
+            releaseCanvas(layer);
+            var imgEl = layer.querySelector('.ss-photo-img');
+            if (imgEl) imgEl.removeAttribute('src');
+            var blurImgs = layer.querySelectorAll('.ss-photo-blur');
+            var bi;
+            for (bi = 0; bi < blurImgs.length; bi++) {
+                blurImgs[bi].onerror = null;
+                blurImgs[bi].removeAttribute('src');
+            }
+        }, (fadeMs == null ? FADE_MS : fadeMs) + 200);
+    }
+
+    // File type for the Lab log. Some hosts keep the extension in the query string.
+    function photoKind(url) {
+        var m = String(url || '').match(/\.(jpe?g|png|webp|avif|gif|bmp|heic)(?=$|[?&#])/i);
+        return m ? m[1].toLowerCase() : 'image';
+    }
+
+    function renderTestOn() {
+        var on = prefs().renderTest;
+        if (!Array.isArray(on)) return [];
+        return RENDER_TEST.map(function (pair) { return pair[0]; }).filter(function (flag) {
+            return on.indexOf(flag) >= 0;
+        });
+    }
+
+    function applyRenderTest() {
+        var root = $('screensaver');
+        if (!root) return;
+        RENDER_TEST.forEach(function (pair) { root.classList.remove('rt-' + pair[0]); });
+        var on = renderTestOn();
+        // The canvas is the default: it has no tile edges, so the picture can drift smoothly without
+        // the moving lines a tiled <img> layer shows on some TVs, and it is the same picture quality.
+        canvasMode = on.indexOf('canvas-off') < 0;
+        on.forEach(function (flag) { root.classList.add('rt-' + flag); });
+        if (on.length) DevLog.log('Screen saver render test: ' + on.join(', '));
+    }
+
+    function setRenderTest(flag, enabled) {
+        var on = renderTestOn().filter(function (f) { return f !== flag; });
+        if (enabled) on.push(flag);
+        prefs().renderTest = on;
+        Prefs.save();
+    }
+
+    function renderTestActions() {
+        var actions = RENDER_TEST.map(function (pair) {
+            function label() {
+                return 'Saver render test: ' + pair[1] + ' \u2014 ' + (renderTestOn().indexOf(pair[0]) >= 0 ? 'ON' : 'off');
+            }
+            return {
+                label: label(),
+                run: function (el) {
+                    var enable = renderTestOn().indexOf(pair[0]) < 0;
+                    setRenderTest(pair[0], enable);
+                    DevLog.log('Saver render test: ' + pair[1] + ' ' + (enable ? 'on' : 'off') +
+                        ' (applies the next time the saver opens)');
+                    if (el) el.textContent = label();
+                }
+            };
+        });
+        return actions;
+    }
+
     function showPhoto(w) {
         var token = ++photoToken;
+        // Cancel a nearly invisible canvas that was being primed for a superseded photo.
+        var pendingLayer = layers[1 - front];
+        if (pendingLayer) pendingLayer.style.opacity = '0';
         if (!w) {
             layers[0].style.opacity = '0';
             layers[1].style.opacity = '0';
             nextPanAt = 0;
+            firstPhotoReady();
             return;
         }
         applyTone(w.thumb || w.file, token);
@@ -507,19 +772,23 @@
                 failStreak++;
                 if (failStreak <= 5) {
                     setTimeout(function () {
-                        if (open && token === photoToken) advancePhoto(true);
+                        if (open && token === photoToken && !advancePhoto(true) && firstPhotoCb) close();
                     }, 0);
-                }
+                } else if (firstPhotoCb) close();
                 return;
             }
             failStreak = 0;
             var back = layers[1 - front];
             var old = layers[front];
+            clearTimeout(back._release);
+            back._release = 0;
             var imgEl = back.querySelector('.ss-photo-img');
             var blurImgs = back.querySelectorAll('.ss-photo-blur');
             // Portrait = taller than wide after EXIF orientation. Full stage height + side
             // pillars (blur fill when On) + focus zoom. Landscape: cover + pan.
             var portrait = !!(ow && oh && oh > ow);
+            DevLog.log('Screen saver photo: ' + ow + 'x' + oh + (portrait ? ' portrait ' : ' landscape ') +
+                photoKind(url) + ' ' + (w.source || 'local') + ' (~' + Math.round(ow * oh * 4 / 1048576) + ' MB decoded)');
             var contain = portrait;
             var wantBlur = contain && blurOn();
             back._drift = computeDrift(ow, oh, portrait);
@@ -530,47 +799,122 @@
             back.classList.toggle('portrait', portrait);
             back.classList.toggle('landscape', !portrait);
             back.classList.toggle('no-blur', contain && !wantBlur);
-            if (imgEl) imgEl.src = url;
-            else back.style.backgroundImage = 'url("' + url + '")';
+            var viaCanvas = false;
+            var wantCanvas = canvasMode && ow && oh;
+            back.classList.toggle('ss-canvas', !!wantCanvas);
+            if (wantCanvas) {
+                var drawStart = Date.now();
+                try {
+                    drawPhoto(back, img, ow, oh, contain);
+                    viaCanvas = true;
+                } catch (e) {
+                    releaseCanvas(back);
+                    back.classList.remove('ss-canvas');
+                    canvasFallback('draw failed (' + (e && e.message ? e.message : e) + ')');
+                }
+                if (viaCanvas) {
+                    if (imgEl) imgEl.removeAttribute('src');
+                    var drawn = photoCanvas(back);
+                    var took = Date.now() - drawStart;
+                    DevLog.log('Screen saver canvas: ' + drawn.width + 'x' + drawn.height + ' drawn in ' + took + ' ms');
+                    // Too slow for this TV: use the plain picture for the following photos.
+                    if (took > SLOW_DRAW_MS) canvasFallback('slow (' + took + ' ms)');
+                }
+            }
+            var layerWaits = [];
+            if (!viaCanvas) {
+                if (imgEl) {
+                    layerWaits.push(function (done) { waitForLayerImage(imgEl, url, null, done); });
+                } else {
+                    back.style.backgroundImage = 'url("' + url + '")';
+                }
+            }
             var bi;
             for (bi = 0; bi < blurImgs.length; bi++) {
                 (function (blurEl) {
-                    // Thumb for blur — full-size + filter:blur is costly on this TV.
+                    // Wait for the side fill as well as the portrait. A thumbnail falls back to
+                    // the decoded full photo, so the 4 px feather never fades in over bare black.
                     if (wantBlur) {
-                        blurEl.onerror = function () {
-                            blurEl.onerror = null;
-                            if (blurEl.getAttribute('src') !== url) blurEl.src = url;
-                        };
-                        blurEl.src = w.thumb || url;
+                        layerWaits.push(function (done) {
+                            waitForLayerImage(blurEl, w.thumb || url, url, done);
+                        });
                     } else {
+                        blurEl.onload = null;
                         blurEl.onerror = null;
                         blurEl.removeAttribute('src');
                     }
                 })(blurImgs[bi]);
             }
-            var resume = (panResume && w.key && panResume.key === w.key) ? panResume : null;
-            if (resume) clearPanResume();
-            front = 1 - front;
-            if (!(resume && resumePanFromFreeze(resume))) {
-                // Placed at the corner startPan is about to drift away from, animation suppressed.
-                resetPan(back, panSign);
-                // Restores the transition before either property is given a new value, so the
-                // crossfade and the drift both animate instead of jumping.
-                startPan();
+            var fadeMs = photoFadeMs(contain, instantFirst);
+            function reveal() {
+                if (!open || token !== photoToken) return;
+                var resume = (panResume && w.key && panResume.key === w.key) ? panResume : null;
+                if (resume) clearPanResume();
+                front = 1 - front;
+                if (!(resume && resumePanFromFreeze(resume))) {
+                    // Placed at the corner startPan is about to drift away from, animation suppressed.
+                    resetPan(back, panSign);
+                    // Restores the transition before either property is given a new value, so the
+                    // crossfade and the drift both animate instead of jumping.
+                    startPan();
+                }
+                if (contain && !instantFirst) {
+                    setOpacityFade(back, fadeMs);
+                    setOpacityFade(old, fadeMs);
+                }
+                if (instantFirst && contain) {
+                    // Portrait: no fade up from dark when the saver opens (landscape already has none).
+                    var keepTransition = back.style.transition;
+                    back.style.transition = 'none';
+                    back.style.opacity = '1';
+                    void back.offsetWidth;
+                    back.style.transition = keepTransition;
+                } else {
+                    back.style.opacity = '1';
+                }
+                instantFirst = false;
+                old.style.opacity = '0';
+                releaseHidden(old, fadeMs);
+                firstPhotoReady();
             }
-            back.style.opacity = '1';
-            old.style.opacity = '0';
+            function revealPrepared() {
+                if (!open || token !== photoToken) return;
+                if ((viaCanvas || contain) && !instantFirst) {
+                    // The decoded picture and side fill are ready. Prime the layer almost invisibly,
+                    // then leave the current photo up while the TV uploads the new texture.
+                    back.style.transition = 'none';
+                    back.style.opacity = '0.01';
+                    void back.offsetWidth;
+                    afterPaint(function (paint) {
+                        if (!open || token !== photoToken) return;
+                        setTimeout(reveal, textureSettle(back, paint));
+                    });
+                } else {
+                    reveal();
+                }
+            }
+            if (!layerWaits.length) {
+                revealPrepared();
+            } else {
+                var pendingLayers = layerWaits.length;
+                layerWaits.forEach(function (wait) {
+                    wait(function () {
+                        pendingLayers--;
+                        if (!pendingLayers) revealPrepared();
+                    });
+                });
+            }
         };
         // EXIF re-measure is a second full decode — only needed for Immich / local pins.
         var needOrient = !w.remote || w.source === 'immich';
         var img = new Image();
         img.onload = function () {
             if (!needOrient) {
-                swap(urls[ui], img.naturalWidth, img.naturalHeight);
+                whenDecoded(img, function () { swap(urls[ui], img.naturalWidth, img.naturalHeight); });
                 return;
             }
             orientedSize(urls[ui], img, function (ow, oh) {
-                swap(urls[ui], ow, oh);
+                whenDecoded(img, function () { swap(urls[ui], ow, oh); });
             });
         };
         img.onerror = function () {
@@ -583,15 +927,16 @@
             if (window.LiveHistory) LiveHistory.markFailed(w);
             // Show the next photo rather than a black screen (give up after a run of failures).
             failStreak++;
-            if (failStreak <= 5) advancePhoto(true);
+            var nextStarted = failStreak <= 5 && advancePhoto(true);
+            if (!nextStarted && firstPhotoCb) close();
         };
         img.src = urls[0];
         if (img.complete && img.naturalWidth) {
             if (!needOrient) {
-                swap(urls[0], img.naturalWidth, img.naturalHeight);
+                whenDecoded(img, function () { swap(urls[0], img.naturalWidth, img.naturalHeight); });
             } else {
                 orientedSize(urls[0], img, function (ow, oh) {
-                    swap(urls[0], ow, oh);
+                    whenDecoded(img, function () { swap(urls[0], ow, oh); });
                 });
             }
         }
@@ -688,7 +1033,9 @@
     function fillLine(el, text, animate, loop, force) {
         if (!el) return;
         if (window.Music && Music.fillMarquee) {
-            Music.fillMarquee(el, text, !!animate, { loop: !!loop, force: !!force });
+            Music.fillMarquee(el, text, !!animate, {
+                loop: !!loop, force: !!force, honorHold: false
+            });
         } else {
             el.textContent = text || '';
         }
@@ -718,8 +1065,8 @@
         captionText = metaLine(captionProvider(w), detail);
         captionSub = w ? String(w.sub || '').replace(/\s+/g, ' ').trim() : '';
         // Keep provider details on a second marquee line; Hide text cuts both off together.
-        fillLine($('ss-title'), captionText, true, true);
-        fillLine($('ss-sub'), captionSub, !!captionSub, !!captionSub);
+        fillLine($('ss-title'), captionText, true, false);
+        fillLine($('ss-sub'), captionSub, !!captionSub, false);
         $('ss-caption').classList.toggle('has-sub', !!captionSub);
         $('ss-caption').classList.toggle('hidden', !captionText && !captionSub);
     }
@@ -769,6 +1116,9 @@
             var detail = '';
             if (Music.isRadio && Music.isRadio()) {
                 detail = (Music.sourceLabel && Music.sourceLabel()) || (song && song.title) || '';
+                if (song && song.track) {
+                    detail += ' · ' + [song.track.artist, song.track.title].filter(Boolean).join(' — ');
+                }
             } else if (song) {
                 detail = song.title || '';
                 if (song.artist) detail = detail ? (detail + ' · ' + song.artist) : song.artist;
@@ -777,13 +1127,13 @@
             }
             var line = metaLine(provider, detail);
             var sig = 'play:' + line + (dark ? '|dark' : '');
-            // Rebuild when text or dark state changes. Loop on screensaver so the full
-            // line keeps rotating in the fixed side column.
+            // Rebuild when text or dark state changes. Like Home, the line scrolls a few times
+            // then rests; screensaver fading pauses it rather than running it invisibly.
             if (force || sig !== lastMusicSig) {
                 var lineChanged = line !== lastMusicLine;
                 lastMusicSig = sig;
                 lastMusicLine = line;
-                fillLine($('ss-music-title'), line, !dark, true, force);
+                fillLine($('ss-music-title'), line, !dark, false, force);
                 fillLine($('ss-music-artist'), '', false);
                 // Chrome idle-hidden: flash the new track/station like a photo caption peek.
                 if (lineChanged && !dark) peekMusic();
@@ -805,8 +1155,7 @@
         if (key === '←→' || key === '↑↓') {
             keys = '<span class="ss-legend-keys">';
             for (var i = 0; i < key.length; i++) {
-                var isHold = key[i] === '→' || key[i] === '↑';
-                keys += '<span class="ss-legend-key ss-arrow-key' + (isHold ? ' ss-hold-direction' : '') + '">' + key[i] + '</span>';
+                keys += '<span class="ss-legend-key ss-arrow-key">' + key[i] + '</span>';
             }
             keys += '</span>';
         } else {
@@ -821,8 +1170,8 @@
         var el = $('ss-legend');
         if (!el) return;
         var parts = [];
-        if (canAdvance()) parts.push(legendItem('←→', 'Photo', 'Pictures'));
-        if (musicReady()) parts.push(legendItem('↑↓', 'Track', 'Music'));
+        if (canAdvance()) parts.push(legendItem('←→', 'Photo'));
+        if (musicReady()) parts.push(legendItem('↑↓', 'Track'));
         parts.push(legendItem('OK', 'Pause', 'Menu'));
         parts.push(legendItem('Back', 'Exit'));
         el.innerHTML = parts.join('');
@@ -840,13 +1189,17 @@
     var pausedLeg = null;
     var musicWasPlaying = false;
     var enterTimer = null;
-    var HOLD_MS = 600;
+    var HOLD_MS = 400;
     var shownPhoto = null;
     var menuOpen = false;
     var menuArmed = false;
     var menuIndex = 0;
     var menuItems = [];
-    var menuParent = null;
+    var menuStack = [];
+    var menuBuilder = null;
+    var saverMenuRevision = 0;
+    var saverPlaylists = [];
+    var directionDown = 0;
     var menuTimer = null;
     var MENU_IDLE_MS = 20000;
 
@@ -859,7 +1212,8 @@
                 u: legU(leg, now),
                 to: leg.to,
                 flip: Math.max(0, nextPanAt - now),
-                anim: Math.max(0, leg.start + leg.dur - now)
+                anim: Math.max(0, leg.start + leg.dur - now),
+                speedFactor: leg.speedFactor || panSpeed().factor
             } : null;
             paused = true;
             freezePan();
@@ -893,7 +1247,8 @@
             return;
         }
         panSign = p.to;
-        runPanLeg(p.flip, p.u, p.anim);
+        var timing = retimePanLeg(p.flip, p.anim, p.speedFactor);
+        runPanLeg(timing.flipMs, p.u, timing.animMs);
     }
 
     // Back and forward follow the list of photos already shown (Wallpaper.list), by position.
@@ -916,7 +1271,7 @@
         return advancePhoto(true);
     }
 
-    // Holding a key opens its list; a quick press does its normal action on release.
+    // Only OK has a hold action. Directional actions happen immediately on keydown.
     var holdKey = 0;
     var holdFired = false;
 
@@ -924,6 +1279,7 @@
         if (enterTimer) return;
         holdKey = key;
         holdFired = false;
+        if (window.HoldRing) HoldRing.start(HOLD_MS);
         enterTimer = setTimeout(function () {
             enterTimer = null;
             holdFired = true;
@@ -931,35 +1287,19 @@
         }, HOLD_MS);
     }
 
-    function openShortcut(items) {
-        menuItems = items;
-        menuParent = null;
-        menuIndex = 0;
-        menuOpen = true;
-        menuArmed = false;
-        renderMenu();
-    }
-
-    function shortPress(key) {
-        if (key === UI.KEY.ENTER) togglePlay();
-        else if (key === UI.KEY.UP) {
-            if (musicReady()) Music.next();
-        } else if (key === UI.KEY.RIGHT) {
-            if (canAdvance()) stepForward();
-        }
-    }
-
     document.addEventListener('keyup', function (e) {
+        if (e.keyCode === directionDown) directionDown = 0;
         if (!open) return;
         if (menuOpen) {
-            // The key that opened the menu is released: from now on the keys act on the menu.
-            menuArmed = true;
+            // Only releasing OK arms the menu opened by holding OK. Releasing another
+            // key must not let held-OK repeats activate the first menu entry.
+            if (e.keyCode === UI.KEY.ENTER) menuArmed = true;
             return;
         }
         if (!enterTimer || e.keyCode !== holdKey) return;
         clearTimeout(enterTimer);
         enterTimer = null;
-        if (!holdFired) shortPress(holdKey);
+        if (!holdFired && holdKey === UI.KEY.ENTER) togglePlay();
     });
 
     // Current Live provider key, or '' when Background is not Live.
@@ -1009,27 +1349,41 @@
         return rows;
     }
 
-    // A list opened from a hold has nowhere to go back to, so its last row exits the menu.
     function backRow() {
-        if (menuParent) return { label: '‹ Back', sub: true, run: backMenu };
-        return { label: 'Exit', run: closeMenu };
+        return { label: '‹ Back', sub: true, back: true, run: backMenu };
     }
 
-    function openSourceMenu() {
-        menuParent = menuItems;
-        menuItems = sourceRows();
+    function enterMenu(builder) {
+        saverMenuRevision++;
+        if (menuBuilder) menuStack.push({ builder: menuBuilder, index: menuIndex });
+        menuBuilder = builder;
+        menuItems = builder();
         menuIndex = 0;
         renderMenu();
     }
 
+    function refreshMenuRows() {
+        if (!menuOpen || !menuBuilder) return;
+        menuItems = menuBuilder();
+        menuIndex = Math.max(0, Math.min(menuIndex, menuItems.length - 1));
+        renderMenu();
+    }
+
+    function openPictureMenu() {
+        enterMenu(pictureRows);
+    }
+
+    function openSourceMenu() {
+        enterMenu(sourceRows);
+    }
+
     function backMenu() {
-        if (!menuParent) {
-            closeMenu();
-            return;
-        }
-        menuItems = menuParent;
-        menuParent = null;
-        menuIndex = 0;
+        saverMenuRevision++;
+        if (!menuStack.length) { closeMenu(); return; }
+        var parent = menuStack.pop();
+        menuBuilder = parent.builder;
+        menuItems = menuBuilder();
+        menuIndex = Math.min(parent.index, menuItems.length - 1);
         renderMenu();
     }
 
@@ -1102,6 +1456,13 @@
     }
 
     function menuList() {
+        var rows = [{ label: 'Pictures', sub: true, run: openPictureMenu }];
+        if (window.Music) rows.push({ label: 'Music', sub: true, run: openMusicMenu });
+        rows.push({ label: 'Close', run: closeMenu });
+        return rows;
+    }
+
+    function pictureRows() {
         var items = [{
             label: 'Picture source: ' + pictureMenuLabel(),
             sub: true,
@@ -1139,14 +1500,7 @@
         } else if (Prefs.get().wallpaper.mode === 'photo' || Prefs.get().wallpaper.mode === 'rotate') {
             items.push({ label: 'Exclude this picture', run: excludeScreenSaverPicture });
         }
-        if (window.Music) {
-            items.push({
-                label: 'Music source: ' + musicMenuLabel(),
-                sub: true,
-                run: openMusicMenu
-            });
-            if (Music.isRadio()) items.push(favouriteRow());
-        }
+        items.push(backRow());
         return items;
     }
 
@@ -1179,35 +1533,126 @@
         var rows = [];
         var p = Prefs.get().music;
         var now = Music.currentRadioNav();
-        Music.radioNavOptions().forEach(function (o) {
-            rows.push({
-                label: (p.source === 'radio' && o.nav === now ? '● ' : '   ') + o.label,
-                run: function () { Music.selectRadioNav(o.nav); }
-            });
+        // Each opens its list of stations, like Home's Add radio shortcut; a pick plays.
+        [['Radio Browser', 'browser'], ['SomaFM', 'soma'], ['Favourites', 'favourites'], ['Your list', 'list']].forEach(function (src) {
+            rows.push({ label: src[0], sub: true, run: function () { openStationPicker(src[1]); } });
         });
+        var nowOption = Music.radioNavOptions().filter(function (o) { return o.nav === now; })[0];
+        rows.push({ label: 'Next plays: ' + (nowOption ? nowOption.label : 'All radio sources'), sub: true, run: openNextMenu });
         rows.push({
             label: (p.source === 'random' ? '● ' : '   ') + 'Navidrome · Random',
             run: function () { Music.setSource('random'); }
         });
-        if (p.playlistId) {
-            rows.push({
-                label: (p.source === 'playlist' ? '● ' : '   ') + (p.playlistName || 'Playlist'),
-                run: function () {
-                    var m = Prefs.get().music;
-                    if (!m.playlistId) return;
-                    Music.setSource('playlist', { id: m.playlistId, name: m.playlistName || 'Playlist' });
-                }
-            });
-        }
+        rows.push({ label: 'Navidrome · Playlists', sub: true, run: openPlaylistMenu });
+        if (Music.isRadio()) rows.push(favouriteRow());
         rows.push(backRow());
         return rows;
     }
 
     function openMusicMenu() {
-        menuParent = menuItems;
-        menuItems = musicRows();
-        menuIndex = 0;
-        renderMenu();
+        enterMenu(musicRows);
+    }
+
+    // What the Next / Previous track keys step through (the old Radio / SomaFM rows of this menu).
+    function nextRows() {
+        var p = Prefs.get().music;
+        var now = Music.currentRadioNav();
+        var rows = Music.radioNavOptions().map(function (o) {
+            return {
+                label: (p.source === 'radio' && o.nav === now ? '● ' : '   ') + o.label,
+                run: function () { Music.selectRadioNav(o.nav); }
+            };
+        });
+        rows.push(backRow());
+        return rows;
+    }
+
+    function openNextMenu() {
+        enterMenu(nextRows);
+    }
+
+    function playlistRows() {
+        var music = Prefs.get().music;
+        return saverPlaylists.map(function (playlist) {
+            var selected = music.source === 'playlist' && String(music.playlistId) === String(playlist.id);
+            return { id: String(playlist.id), label: (selected ? '● ' : '') + (playlist.name || 'Playlist'),
+                value: typeof playlist.songCount === 'number' ? playlist.songCount + ' tracks' : '', run: function () {
+                if (Music.headerVisible && !Music.headerVisible()) {
+                    UI.toast('Show Music in Top Home layout first');
+                    return;
+                }
+                if (selected) { Music.play(); return; }
+                var prefsMusic = Prefs.get().music;
+                prefsMusic.enabled = true;
+                prefsMusic.playing = true;
+                Prefs.save();
+                Music.setSource('playlist', { id: playlist.id, name: playlist.name || 'Playlist' });
+            } };
+        });
+    }
+
+    function returnFromPlaylistPopup() {
+        if (!open) return;
+        menuArmed = true;
+        refreshMenuRows();
+    }
+
+    function renderPlaylistPopup(focusId) {
+        if (!open || !menuOpen) return;
+        clearTimeout(menuTimer);
+        menuTimer = null;
+        var box = $('ss-menu');
+        if (box) box.style.display = 'none';
+        UI.menu('Navidrome · Playlists', playlistRows().map(function (row) {
+            return Object.assign({}, row, { kind: 'action', okLabel: 'Play playlist',
+                current: row.id === focusId, run: function () {
+                    row.run();
+                    if (open && menuOpen && UI.current() === 'menu') renderPlaylistPopup(row.id);
+                } });
+        }), { stayOpen: true, onBack: returnFromPlaylistPopup, onCancel: returnFromPlaylistPopup });
+    }
+
+    // The same station picker as Home's "Add radio shortcut", over the saver; a pick plays at once.
+    function openStationPicker(start) {
+        if (!window.RadioPicker) return;
+        saverMenuRevision++;
+        clearTimeout(menuTimer);
+        menuTimer = null;
+        var box = $('ss-menu');
+        if (box) box.style.display = 'none';
+        RadioPicker.open({
+            start: start,
+            onBack: returnFromPlaylistPopup,
+            onCancel: returnFromPlaylistPopup,
+            onSelect: function (entry) {
+                var prefsMusic = Prefs.get().music;
+                prefsMusic.enabled = true;
+                Prefs.save();
+                RadioPicker.play(entry);
+            }
+        });
+    }
+
+    function openPlaylistMenu() {
+        if (!window.Subsonic || !Subsonic.configured()) {
+            UI.toast('Configure Navidrome in Music settings first');
+            return;
+        }
+        var token = ++saverMenuRevision;
+        function active() {
+            return open && menuOpen && !document.hidden && token === saverMenuRevision;
+        }
+        UI.busy(Subsonic.getPlaylists()).then(function (playlists) {
+            if (!active()) return;
+            var list = (Array.isArray(playlists) ? playlists : []).filter(function (playlist) {
+                return playlist && playlist.id != null;
+            });
+            if (!list.length) { UI.toast('No Navidrome playlists found'); return; }
+            saverPlaylists = list;
+            renderPlaylistPopup();
+        }).catch(function () {
+            if (active()) UI.toast('Could not load playlists — try again');
+        });
     }
 
     function renderMenu() {
@@ -1225,17 +1670,25 @@
         }
         if (!box) return;
         box.innerHTML = '';
+        var title = document.createElement('div');
+        title.className = 'ss-menu-title';
+        title.textContent = menuBuilder === pictureRows ? 'Pictures' : (menuBuilder === musicRows
+            ? 'Music · ' + musicMenuLabel() : (menuBuilder === sourceRows ? 'Picture source' : 'Screensaver'));
+        box.appendChild(title);
         menuItems.forEach(function (it, i) {
             var row = document.createElement('div');
             row.className = 'ss-menu-row' + (i === menuIndex ? ' is-focus' : '');
-            row.textContent = it.label;
+            row.textContent = it.label + (it.sub && !it.back ? '  ›' : '');
             box.appendChild(row);
         });
         box.style.display = 'block';
     }
 
     function openMenu() {
-        menuItems = menuList();
+        saverMenuRevision++;
+        menuStack = [];
+        menuBuilder = menuList;
+        menuItems = menuBuilder();
         menuIndex = 0;
         menuOpen = true;
         menuArmed = false;
@@ -1243,67 +1696,183 @@
     }
 
     function closeMenu() {
+        saverMenuRevision++;
         clearTimeout(menuTimer);
         menuTimer = null;
         menuOpen = false;
-        menuParent = null;
+        menuStack = [];
+        menuBuilder = null;
         menuArmed = false;
         var box = $('ss-menu');
         if (box) box.style.display = 'none';
     }
 
-    // Up/Down move, OK runs the item, Right toggles rows that support it, else Back/Left closes.
+    // Up/Down navigate, Right opens/toggles, OK selects, Left/Back returns one level.
     function menuKey(k) {
-        // Keys held down to open the menu must not act on it until they are released.
-        if (!menuArmed) return true;
+        if (!menuArmed || !menuItems.length) return true;
+        saverMenuRevision++;
         if (k === UI.KEY.UP) menuIndex = (menuIndex - 1 + menuItems.length) % menuItems.length;
         else if (k === UI.KEY.DOWN) menuIndex = (menuIndex + 1) % menuItems.length;
-        else if (k === UI.KEY.RIGHT) {
-            var row = menuItems[menuIndex];
-            if (row && row.toggle) {
-                var keep = menuIndex;
-                row.toggle();
-                menuItems = menuList();
-                menuParent = null;
-                menuIndex = Math.min(keep, menuItems.length - 1);
-                renderMenu();
+        else if (k === UI.KEY.LEFT || k === UI.KEY.BACK || k === UI.KEY.ESC || k === UI.KEY.BACKSPACE) {
+            backMenu();
+            return true;
+        } else if (k === UI.KEY.RIGHT || k === UI.KEY.ENTER) {
+            var item = menuItems[menuIndex];
+            if (!item) return true;
+            if (item.sub) {
+                item.run();
                 return true;
             }
-            if (menuParent) backMenu();
-            else closeMenu();
-            return true;
-        }         else if (k === UI.KEY.ENTER) {
-            // Held OK repeats while the menu is open must not run an item.
-            if (!menuArmed) return true;
-            var it = menuItems[menuIndex];
-            if (it && it.sub) {
-                it.run();
-                renderMenu();
-                return true;
+            if (item.toggle) {
+                item.toggle();
+                refreshMenuRows();
+            } else if (k === UI.KEY.ENTER && item.run) {
+                item.run();
+                refreshMenuRows();
             }
-            // Toggle rows (Rotate): Right flips the value; OK does nothing.
-            if (it && it.toggle) return true;
-            closeMenu();
-            if (it) it.run();
             return true;
-        } else {
-            if (menuParent) backMenu();
-            else closeMenu();
-            return true;
-        }
+        } else return true;
         renderMenu();
         return true;
     }
 
     // ---------- Open, tick, close
 
+    // Both views share one wallpaper. Keep the outgoing view mounted while the incoming surface
+    // paints, then switch in one step; the TV stutters when asked to animate the large photo texture.
+    function settleTransition() {
+        clearTimeout(transitionTimer);
+        transitionTimer = 0;
+        var done = transitionDone;
+        transitionDone = null;
+        if (done) done();
+    }
+
+    // Runs cb once the browser has painted what was just changed. Showing a view that was hidden
+    // blocks the TV for 200-300 ms of native layout and paint; cutting before that can expose an
+    // incomplete surface. Without requestAnimationFrame it falls back to a short timer.
+    function afterPaint(cb) {
+        if (typeof requestAnimationFrame !== 'function') {
+            setTimeout(function () { cb(null); }, PRIME_MS);
+            return;
+        }
+        // Two or three heavy frames can follow (100 ms, then 200 ms), so wait for three quick ones.
+        var last = 0;
+        var frames = 0;
+        var quickFrames = 0;
+        function onFrame(now) {
+            frames++;
+            var frameMs = last ? now - last : 0;
+            var quick = last && frameMs < 25;
+            quickFrames = quick ? quickFrames + 1 : 0;
+            last = now;
+            if (quickFrames >= 3) cb({ stable: true, frameMs: frameMs });
+            else if (frames > 60) cb({ stable: false, frameMs: frameMs });
+            else requestAnimationFrame(onFrame);
+        }
+        requestAnimationFrame(onFrame);
+    }
+
+    // Only shorten the compositor cushion when several consecutive frames were fast. A slow or
+    // unavailable paint callback keeps the full safe wait; there is still no opacity animation.
+    function textureSettle(layer, paint) {
+        if (!layer || !(layer.classList.contains('ss-canvas') || layer.classList.contains('contain'))) return 0;
+        if (paint && paint.stable && paint.frameMs < 20) return CANVAS_TEXTURE_FAST_SETTLE_MS;
+        return CANVAS_TEXTURE_SETTLE_MS;
+    }
+
+    function clearFade(el) {
+        if (!el) return;
+        el.style.transition = '';
+        el.style.opacity = '';
+    }
+
+    // Keep Home visible until the first photo and (for portraits) its side fill are ready.
+    // There is deliberately no short timeout that could reveal the saver over an empty black layer.
+    function afterFirstPhoto(cb) {
+        firstPhotoCb = cb;
+    }
+
+    function firstPhotoReady() {
+        var cb = firstPhotoCb;
+        firstPhotoCb = null;
+        if (cb) cb();
+    }
+
+    // Keep Home visible until the saver photo is rendered, then cut to the saver in one step.
+    function cutIn(leaving, hintsHtml) {
+        var root = $('screensaver');
+        var under = leaving && leaving !== 'screensaver' ? $(leaving) : null;
+        if (!root || !under) return;
+        var hints = hintsHtml ? $('hints') : null;
+        under.classList.remove('hidden');
+        root.style.transition = 'none';
+        root.style.opacity = '0';
+        if (hints) {
+            hints.innerHTML = hintsHtml;
+            hints.classList.remove('hidden');
+        }
+        function finish() {
+            root.classList.remove('ss-fading');
+            clearFade(root);
+            if (UI.current() !== leaving) {
+                under.classList.add('hidden');
+                if (window.UI && UI.updateCornerClock) UI.updateCornerClock();
+            }
+            if (hints) {
+                clearFade(hints);
+                if (UI.current() === 'screensaver') {
+                    hints.classList.add('hidden');
+                    hints.innerHTML = '';
+                }
+            }
+        }
+        // Until the first photo is ready Home stays as it is and the saver is invisible; closing in
+        // that time still cleans up, because the finish step is already registered.
+        transitionDone = finish;
+        afterFirstPhoto(function () {
+            if (!open || transitionDone !== finish) return;
+            // Prime the saver nearly invisibly while its first photo/side fill is uploaded.
+            var firstLayer = layers[front];
+            var maxSettle = textureSettle(firstLayer, null);
+            root.classList.add('ss-fading');
+            root.style.opacity = '0.01';
+            var cutDone = false;
+            function cutToSaver() {
+                if (cutDone || !open || transitionDone !== finish) return;
+                cutDone = true;
+                clearTimeout(transitionTimer);
+                root.style.transition = 'none';
+                root.style.opacity = '1';
+                if (hints) {
+                    hints.style.transition = 'none';
+                    hints.style.opacity = '0';
+                }
+                settleTransition();
+            }
+            // Keep Home visible until paint has had time to upload the saver texture. If painting
+            // stalls, the deadline still makes a clean cut rather than ending on a partial opacity.
+            transitionTimer = setTimeout(cutToSaver, PAINT_WAIT_MAX_MS + maxSettle);
+            afterPaint(function (paint) {
+                if (!open || transitionDone !== finish) return;
+                clearTimeout(transitionTimer);
+                var settle = textureSettle(firstLayer, paint);
+                if (settle) transitionTimer = setTimeout(cutToSaver, settle);
+                else cutToSaver();
+            });
+        });
+    }
+
     function openSaver() {
         if (open) return;
+        settleTransition();
         returnTo = UI.current() || 'home';
         open = true;
+        directionDown = 0;
         paused = false;
         pausedLeg = null;
         dark = false;
+        screenIsOff = false;
         front = 0;
         photoIndex = startIndex();
         panSign = 1;
@@ -1313,7 +1882,8 @@
         resetPan(layers[0], panSign);
         resetPan(layers[1], panSign);
         var rootOpen = $('screensaver');
-        if (rootOpen) rootOpen.classList.remove('is-dark');
+        if (rootOpen) rootOpen.classList.remove('clock-hidden', 'clock-off', 'chrome-off', 'is-dark');
+        applyRenderTest();
         var veilOpen = $('ss-dark');
         if (veilOpen) veilOpen.style.opacity = '0';
 
@@ -1322,7 +1892,13 @@
         nextPhotoAt = now + photoEvery().ms;
         nextPanAt = 0;
 
-        UI.show('screensaver');
+        instantFirst = true;
+        if (window.KeepAwake) KeepAwake.start();
+        var hintsBar = $('hints');
+        var hintsHtml = hintsBar && !hintsBar.classList.contains('hidden') ? hintsBar.innerHTML : '';
+        // Keep Home/Settings mounted beneath the saver until its first photo is ready to cut in.
+        UI.show('screensaver', { keepVisible: returnTo });
+        cutIn(returnTo, hintsHtml);
         showChrome();
         updateClock();
         // Shows the cached reading at once, and asks for a new one only if the hour is up.
@@ -1387,9 +1963,11 @@
     function showChrome() {
         chromeHidden = false;
         lastChromeAt = Date.now();
+        if (clockFadeTimer) clearTimeout(clockFadeTimer);
+        clockFadeTimer = 0;
         clearPeeks();
         var root = $('screensaver');
-        if (root) root.classList.remove('chrome-off');
+        if (root) root.classList.remove('chrome-off', 'clock-off');
     }
 
     function hideChrome() {
@@ -1398,7 +1976,16 @@
         clearPeeks();
         var root = $('screensaver');
         if (root) root.classList.add('chrome-off');
-        // Text visibility is independent of the clock's in-flight movement.
+        // Keep: the clock stays until the screen goes dark.
+        if (!clockFades()) return;
+        // The clock starts its own opacity transition after the rest of the chrome is gone.
+        if (clockFadeTimer) clearTimeout(clockFadeTimer);
+        clockFadeTimer = setTimeout(function () {
+            clockFadeTimer = 0;
+            if (!open || dark || !chromeHidden) return;
+            var currentRoot = $('screensaver');
+            if (currentRoot) currentRoot.classList.add('clock-off');
+        }, CLOCK_FADE_DELAY_MS);
     }
 
     function touchChrome() {
@@ -1423,7 +2010,8 @@
                         u: u,
                         toU: leg.to,
                         flipIn: flipIn,
-                        animIn: Math.max(0, leg.start + leg.dur - now)
+                        animIn: Math.max(0, leg.start + leg.dur - now),
+                        speedFactor: leg.speedFactor || panSpeed().factor
                     };
                 }
                 layer._leg = null;
@@ -1440,27 +2028,51 @@
     function goDark() {
         if (dark) return;
         dark = true;
+        // A black screen needs no holding; let the TV rest and power off on its own timers.
+        if (window.KeepAwake) KeepAwake.stop();
         hideChrome();
         clearPeeks();
         freezePan();
         var root = $('screensaver');
         if (root) root.classList.add('is-dark');
         var veil = $('ss-dark');
-        if (veil) veil.style.opacity = '1';
+        if (veil) {
+            veil.style.transition = '';
+            veil.style.opacity = '1';
+        }
         DevLog.log('Screen saver dark after ' + darkAfter().label);
+        // Once the TV confirms its screen is off, being dark has nothing left to do. The key that wakes
+        // the TV is not always passed to the app, so waiting for one left the saver frozen and silent
+        // after the TV woke. Instead the saver runs again at once, with its text hidden (the first key
+        // only reveals it), so it is simply alive whenever the TV wakes.
+        if (window.ScreenOff) {
+            ScreenOff.onDark(function (reason) {
+                if (reason || !open || !dark) return;
+                screenIsOff = true;
+                wakeFromDark({ quiet: true });
+                DevLog.log('Screen saver: the TV screen is off; the saver runs again with its text hidden, so nothing is stuck when the TV wakes');
+            });
+        }
     }
 
-    // Returns true when this call cleared the black screen.
-    function wakeFromDark() {
+    // Returns true when this call cleared the black screen. quiet: the TV's own screen is off, so
+    // nothing is shown to anyone: no keep-awake clip, and the text stays hidden for the first key.
+    function wakeFromDark(opts) {
         if (!dark) return false;
+        var quiet = !!(opts && opts.quiet);
         dark = false;
+        if (window.KeepAwake && !quiet) KeepAwake.start();
         // Restart the go-dark clock — otherwise the next tick blacks out again immediately.
         openedAt = Date.now();
         var root = $('screensaver');
         if (root) root.classList.remove('is-dark');
         var veil = $('ss-dark');
-        if (veil) veil.style.opacity = '0';
-        showChrome();
+        if (veil) {
+            // The black fades in slowly (10 s) but must not fade out slowly: waking should be quick.
+            veil.style.transition = quiet ? 'none' : 'opacity 250ms linear';
+            veil.style.opacity = '0';
+        }
+        if (!quiet) showChrome();
         // A track may be unchanged throughout black mode, so no music update is guaranteed.
         // Explicitly rebuild its marquee after restoring visibility, bypassing text caching.
         renderMusic(true);
@@ -1519,15 +2131,24 @@
                 if (!w) {
                     // playlist() is already scoped to the current Live focus (solo vs Mix).
                     var hist = playlist();
-                    if (!hist.length) return;
+                    if (!hist.length) {
+                        if (firstPhotoCb) close();
+                        return;
+                    }
                     var cur = photoAt(photoIndex);
                     w = hist.length > 1
                         ? Wallpaper.pickNext(hist, cur && cur.key, false)
                         : hist[0];
-                    if (!w || (cur && w.key === cur.key && hist.length < 2)) return;
+                    if (!w || (cur && w.key === cur.key && hist.length < 2)) {
+                        if (firstPhotoCb) close();
+                        return;
+                    }
                 }
                 applyPhoto(w);
-            }, function () { advancing = false; });
+            }, function () {
+                advancing = false;
+                if (firstPhotoCb) close();
+            });
             return true;
         }
         if (Prefs.get().wallpaper.mode !== 'rotate') return false;
@@ -1546,14 +2167,17 @@
         // Behind the black veil, neither text updates nor repeated clock resets are visible.
         if (dark) return;
         var until = darkAfter().ms;
-        if (until && now - openedAt >= until) {
+        // While the TV's screen is already off there is nothing to darken. Doing it again would switch
+        // the screen off a second time, which could land right after someone woke it.
+        if (until && !screenIsOff && now - openedAt >= until) {
             goDark();
             return;
         }
         updateClock();
         var hideAfter = chromeHide().ms;
         if (hideAfter && !chromeHidden && now - lastChromeAt >= hideAfter) hideChrome();
-        if (!paused && rotating() && now >= nextPhotoAt) {
+        // While the TV's own screen is off nobody sees a new photo, so none is fetched until a key arrives.
+        if (!paused && !screenIsOff && rotating() && now >= nextPhotoAt) {
             advancePhoto();
         } else if (nextPanAt && now >= nextPanAt) {
             // A held photo has reached the far corner; send it back the other way.
@@ -1576,18 +2200,68 @@
         if (Wallpaper.apply) Wallpaper.apply();
     }
 
+    // Clock, chrome classes and the photo layers go back to rest. The images are dropped because
+    // full-screen textures are costly on a 2 GB device; this waits for the closing fade.
+    function teardownVisuals() {
+        clockHome();
+        var root = $('screensaver');
+        if (root) root.classList.remove('clock-hidden', 'clock-off', 'chrome-off', 'is-dark', 'caption-peek', 'music-peek');
+        var veil = $('ss-dark');
+        if (veil) veil.style.opacity = '0';
+        var flash = $('ss-provider');
+        if (flash) {
+            flash.classList.remove('on');
+            flash.textContent = '';
+        }
+        layers.forEach(function (l, li) {
+            l.style.opacity = '0';
+            l.style.backgroundImage = '';
+            l.classList.remove('contain', 'portrait', 'landscape', 'no-blur', 'ss-canvas');
+            l._drift = null;
+            l._leg = null;
+            l._frozen = null;
+            // Freeing the textures is slow on the TV (a 200 ms stall right after the fade), so each
+            // layer is released on its own turn instead of all at once.
+            setTimeout(function () {
+                if (open) return;
+                releaseCanvas(l);
+                applyLayerPad(l, FALLBACK_DRIFT, true);
+                setTimeout(function () {
+                    if (open) return;
+                    var imgEl = l.querySelector('.ss-photo-img');
+                    if (imgEl) imgEl.removeAttribute('src');
+                    var blurImgs = l.querySelectorAll('.ss-photo-blur');
+                    var bi;
+                    for (bi = 0; bi < blurImgs.length; bi++) {
+                        blurImgs[bi].onerror = null;
+                        blurImgs[bi].removeAttribute('src');
+                    }
+                }, 60);
+            }, 60 + li * 120);
+        });
+    }
+
     function close() {
         if (!open) return;
+        // Still waiting for the first photo: nothing was ever shown, so there is nothing to fade out.
+        var neverShown = !!firstPhotoCb;
+        firstPhotoCb = null;
+        settleTransition();
         open = false;
+        instantFirst = false;
+        if (window.KeepAwake) KeepAwake.stop();
+        directionDown = 0;
         advancing = false;
         paused = false;
         shownPhoto = null;
         closeMenu();
         if (enterTimer) clearTimeout(enterTimer);
         enterTimer = null;
+        // From a black screen the photo must not flash back, so that close stays instant.
+        var fade = !dark && !neverShown;
         chromeHidden = false;
         dark = false;
-        clockHome();
+        screenIsOff = false;
         var keepKey = shownKey;
         // Snap mid-leg matrix, then store pose for the next saver open on this key.
         freezePan();
@@ -1596,39 +2270,67 @@
         shownKey = '';
         lastInput = Date.now();
         photoToken++;
+        if (clockFadeTimer) clearTimeout(clockFadeTimer);
+        clockFadeTimer = 0;
         clearTimeout(providerFlashTimer);
         clearPeeks();
         captionSub = '';
         lastMusicSig = '';
         lastMusicLine = '';
         var root = $('screensaver');
-        if (root) root.classList.remove('chrome-off', 'is-dark', 'caption-peek', 'music-peek');
-        var veil = $('ss-dark');
-        if (veil) veil.style.opacity = '0';
-        var flash = $('ss-provider');
-        if (flash) {
-            flash.classList.remove('on');
-            flash.textContent = '';
-        }
-        // Dropping the images releases full-screen textures on a 2 GB device.
-        layers.forEach(function (l) {
-            l.style.opacity = '0';
-            l.style.backgroundImage = '';
-            l.classList.remove('contain', 'portrait', 'landscape', 'no-blur');
-            l._drift = null;
-            l._leg = null;
-            l._frozen = null;
-            applyLayerPad(l, FALLBACK_DRIFT, true);
-            var imgEl = l.querySelector('.ss-photo-img');
-            if (imgEl) imgEl.removeAttribute('src');
-            var blurImgs = l.querySelectorAll('.ss-photo-blur');
-            var bi;
-            for (bi = 0; bi < blurImgs.length; bi++) {
-                blurImgs[bi].onerror = null;
-                blurImgs[bi].removeAttribute('src');
+        var hints = $('hints');
+        if (fade && root) {
+            // Raise the saver before Home's onShow/layout runs, and keep it opaque over that work.
+            root.classList.remove('hidden');
+            root.classList.add('ss-fading');
+            root.style.transition = 'none';
+            root.style.opacity = '1';
+            if (hints) {
+                hints.style.transition = 'none';
+                hints.style.opacity = '0';
             }
+        }
+        // Keep the saver mounted over Home until it has painted underneath.
+        UI.show(returnTo, { back: true, keepVisible: fade && root ? 'screensaver' : null });
+        if (!fade || !root) {
+            teardownVisuals();
+            return;
+        }
+        // Home is already showing underneath; cut back only after it has painted.
+        var showHints = !!hints && !hints.classList.contains('hidden');
+        settleTransition();
+        var closing = function () {
+            root.classList.add('hidden');
+            root.classList.remove('ss-fading');
+            clearFade(root);
+            if (hints) clearFade(hints);
+            teardownVisuals();
+        };
+        transitionDone = closing;
+        var leavingLayer = layers[front];
+        var maxSettle = textureSettle(leavingLayer, null);
+        var cutDone = false;
+        function cutToHome() {
+            if (cutDone || transitionDone !== closing) return;
+            cutDone = true;
+            clearTimeout(transitionTimer);
+            root.style.transition = 'none';
+            root.style.opacity = '0';
+            if (showHints) {
+                hints.style.transition = 'none';
+                hints.style.opacity = '1';
+            }
+            settleTransition();
+        }
+        // If a frame is delayed, keep the saver opaque until the deadline, then cut cleanly to Home.
+        transitionTimer = setTimeout(cutToHome, PAINT_WAIT_MAX_MS + maxSettle);
+        afterPaint(function (paint) {
+            if (transitionDone !== closing) return;
+            clearTimeout(transitionTimer);
+            var settle = textureSettle(leavingLayer, paint);
+            if (settle) transitionTimer = setTimeout(cutToHome, settle);
+            else cutToHome();
         });
-        UI.show(returnTo, { back: true });
     }
 
     // Any launcher screen after idle — not while HDMI/TV input is up, or the app is backgrounded.
@@ -1677,8 +2379,24 @@
             hints: [],
             rows: function () { return []; },
             onKey: function (k) {
+                var direction = k === UI.KEY.UP || k === UI.KEY.DOWN || k === UI.KEY.LEFT || k === UI.KEY.RIGHT;
+                if (!menuOpen && direction) {
+                    if (directionDown === k) return true;
+                    directionDown = k;
+                }
+                if (k !== UI.KEY.ENTER && enterTimer) {
+                    clearTimeout(enterTimer);
+                    enterTimer = null;
+                }
                 // Black screen: wake only. Chrome hidden: show writings only.
+                if (screenIsOff) {
+                    screenIsOff = false;
+                    // Someone is here: the go-dark clock starts again from this key.
+                    openedAt = Date.now();
+                    DevLog.log('Screen saver: key ' + k + ' after the TV screen was off');
+                }
                 if (dark) {
+                    DevLog.log('Screen saver: key ' + k + ' while black wakes it');
                     wakeFromDark();
                     return true;
                 }
@@ -1689,7 +2407,7 @@
                 if (menuOpen) return menuKey(k);
                 touchChrome();
                 if (k === UI.KEY.UP) {
-                    startHold(k, function () { openShortcut(musicRows()); });
+                    if (musicReady()) Music.next();
                     return true;
                 }
                 if (k === UI.KEY.DOWN) {
@@ -1701,7 +2419,7 @@
                     return true;
                 }
                 if (k === UI.KEY.RIGHT) {
-                    startHold(k, function () { openShortcut(sourceRows()); });
+                    if (canAdvance()) stepForward();
                     return true;
                 }
                 if (k === UI.KEY.ENTER) {
@@ -1713,8 +2431,7 @@
             },
             onBack: function () {
                 if (menuOpen) {
-                    if (menuParent) backMenu();
-                    else closeMenu();
+                    backMenu();
                     return true;
                 }
                 if (dark) {
@@ -1752,6 +2469,8 @@
         open: openSaver,
         close: close,
         isOpen: function () { return open; },
+        isMenuOpen: function () { return menuOpen; },
+        actions: renderTestActions,
         advanceAfterExclude: function () {
             if (!open || Prefs.get().wallpaper.mode !== 'live') return false;
             return advancePhoto(true);

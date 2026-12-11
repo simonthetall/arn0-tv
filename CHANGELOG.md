@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.9.15
+
+### Backgrounds
+- Keep an unconfigured Unsplash or Immich source selected in **One source** mode so its provider-specific setup controls remain available. **Mix** continues to control the roster and rotation only.
+
+## 0.9.14
+
+### Screensaver
+- Browse and pick the radio station from the screen saver's Music menu (hold OK → Music → Radio Browser, SomaFM, Favourites or Your list): each opens its list of stations like Home's Add radio shortcut, shared in one place, and picking a station plays it; what the Next key steps through moved to a "Next plays" row
+- Fix the radio freezing for about 14 s and then restarting when the screen saver opened with **Keep TV screen saver away** on: the hidden clip is now started once when Arn0+ opens (or when you switch the option on) and keeps running on Home and in the saver, instead of starting with the saver; if it ever starts while a radio plays, the stream is restarted at once. The TV's own saver is therefore also held off on Home while Arn0+ is open
+- Prepare an optional Vetro/root panel-off integration for development builds. It is not exposed in the public 0.9.14 UI; see [the development notes](docs/screen-off.md).
+- Fix a Settings clock that stayed frozen in the top right corner over the screen saver on the TV: the page the saver hands off from stays mounted for a moment, a clock refresh in that moment showed the corner clock, and nothing hid it again
+- On TVs where the Home/saver opacity animation stuttered, switch to a hard cut: keep Home visible until the saver photo is decoded and painted, then cut to the fully rendered image; shorten the compositor wait only after stable quick frames
+
+### Home
+- Refine Home header clock/weather balance, resource display, and portrait wallpaper presentation
+
+## 0.9.14-rc.3 (prerelease; WGT version 0.9.14)
+
+### Screensaver
+- Open the hold menus faster: holding OK or Back now takes 0.4 s (it was 0.6 s for OK and 0.9 s for Back)
+- Decode each screen saver photo before it is shown and starts moving, and release the hidden layer (its drift animation and decoded picture) once it has faded out, to reduce the moving squares and lines some photos showed on the TV when the picture changed
+- Log each screen saver photo's size, orientation, file type and source to the Lab log, so a photo that shows artefacts can be identified
+- Draw screen saver photos on a canvas by default: a canvas has no tile edges, so the picture drifts smoothly without the moving squares and lines a tiled picture layer showed on some TVs; portrait photos are drawn at the size of their largest zoom, so the drift only ever shrinks them (stretched from 1x their edges looked scaled); their left and right edges fade into the blurred fill, because a hard edge zooming past whole pixels ticked; it falls back to the plain picture by itself if a TV cannot make a canvas or is slow at it
+- Start the Home to screen saver fade only once the saver's first photo is decoded and drawn, and fade the saver as one surface above Home instead of fading Home as well, so the heavy work no longer lands in the middle of the fade (it dipped to dark and then popped in on the TV); the fade, in both directions, now waits until the TV has painted the view it reveals (that takes 100 to 300 ms of native work), and the photo textures are freed in steps after closing, so the fade shows about eight smooth frames instead of two or three stalls
+- Add a Lab switch (Settings → Advanced → Lab) to draw the screen saver's photos as a plain picture instead of the canvas, for a TV that has trouble with the canvas
+
+## 0.9.14-rc.2 (prerelease; WGT version 0.9.14)
+
+### Screensaver
+- Add **Keep TV screen saver away** (Settings → Screen saver, off by default) for Samsung OLED TVs whose own burn-in saver interrupts this one after about two minutes (#67). While this saver shows pictures it asks the TV to hold its saver off and plays a hidden, silent black clip; both stop when the saver closes, the app is hidden or the screen goes black. Each answer from the TV is written to the Lab log. See docs/oled-screensaver.md
+- Load Samsung's `webapis.js`, which the app never did, so Samsung's `webapis.*` APIs are available at all (no new privilege)
+
+### Live wallpaper
+- Log "no unseen photos left" instead of "skip bing: empty bing" and "plan fill stopped: all sources failed" when a source has shown everything it has (Bing only serves about 8 days). Nothing was broken: photos keep showing; "all sources failed" now means a real failure happened
+
+## 0.9.14-rc.1 (prerelease; WGT version 0.9.14)
+
+### Guided tour and Home
+- Add a guided tour, offered once on first launch to new and existing users alike (nothing starts or changes until they say yes): users try each feature for real (Settings, rearranging, All apps, Quick picks, the top row, music, background, screen saver). Each step finishes on a real action, asks you to go back to Home when the next step starts there, and the card moves away from the highlighted tile
+- Hold Back during the tour for skip / end options, so it needs only the arrows, OK and Back; replay it from Settings → How Arn0+ works
+- Show a small ring in the bottom-right corner that fills while a key is held toward a hold action (hold ▲, hold OK, hold ▶, and the tour's hold Back)
+
+### Screensaver
+- Add a Clock option in Screen saver settings: Fade (default, fades a few seconds after the text) or Keep showing (stays until the screen goes dark)
+- Widen the clock's drift range (±48 px, same speed); the clock drifts with the pictures while Drift is On
+- Crossfade between Home (or Settings) and the screen saver in a fraction of a second (150 ms) instead of cutting; the first portrait photo no longer fades up from dark, and closing from the black screen stays instant
+- Correct the screen saver notes that said the clock always stays
+
+## 0.9.13-rc.1 (prerelease; WGT version 0.9.13)
+
+### Radio and music
+- Replace Radio Record with Radio Browser: Popular, Genres, Countries, saved multi-select Tags, Search, and Recently browsed
+- Keep SomaFM, custom streams and favourites; retain old Radio Record records without silently mapping them to unrelated stations
+- Detect empty-catalogue mirrors during failover instead of accepting a broken directory as a successful zero-entry result
+- Show a small warning sign after a station-level playback failure; clear it after successful playback or expiry
+- Add SomaFM song/artist information while supported stations are playing, without opening a second audio stream
+- Enlarge Home's music controls and text
+
+### Screensaver and shortcut menus
+- Hold OK opens Pictures and Music submenus; directional keys change pictures/music immediately instead of opening hold menus
+- Add an on-demand Navidrome playlist browser using the same paged pop-up list as Add shortcut
+- Use pop-ups for Radio Browser shortcut browsing, fix the search dialog's layering, and expose saved radio favourites for pinning
+- Keep shortcut pickers open on empty lists, failures and successful adds; guard against late requests reopening menus
+- Keep Home clock/weather behind modal menus without changing their original transparency
+
+### Home
+- Hold Up opens Settings; remove the Settings gear and its invisible focus target
+- Refine clock/date, weather, music and resource layout; show CPU percentage, a RAM status dot and free storage beside resource icons
+- Retain the All apps grid and loaded icon elements between visits; invalidate on catalogue, app-version or tile-appearance changes
+- Include the previously merged independent screensaver clock, finite/fade-paused marquees, hidden-Home work gating and aggregate all-core CPU reading
+
+### Support diagnostics and builds
+- Include platform API inventory and render/environment probes in user-facing WGTs; run them only when selected in Lab
+- Keep state-changing screen-off experiments in a separate development-only module and strip local configuration from releases
+- Mark hyphenated version tags as prereleases without replacing the stable GitHub release; RC package metadata skips the competing rolling main release
+- The S90H Samsung screensaver interruption reported in #67 is still under investigation; this build supplies the missing diagnostics, not a confirmed fix
+
 ## 0.9.12
 
 ### Home

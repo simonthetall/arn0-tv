@@ -52,18 +52,16 @@
         focus[name] = { r: def.startRow || 0, c: 0, last: {} };
     }
 
-    // Size the corner face from the top-right band, with a larger Home clock and compact Settings clock.
-    // Computed positions/min-height also work while Home is hidden behind Settings.
+    // Keep corner-clock sizing independent of the movable resources and music controls.
+    // The original 87px corner band is the stable reference, including while Home is hidden.
     function fitCornerClock(corner, inSettings) {
-        var stats = $('home-system');
-        var music = $('music-bar');
-        var meta = music && music.querySelector('.music-meta');
         var stage = $('stage');
-        if (!stats || !music || !meta || !stage.offsetHeight) return;
-        var top = parseFloat(getComputedStyle(stats).top);
-        var bottom = parseFloat(getComputedStyle(music).top) + parseFloat(getComputedStyle(meta).minHeight);
+        if (!stage || !stage.offsetHeight) return;
+        var music = $('music-bar');
+        var musicTop = music ? parseFloat(getComputedStyle(music).top) : 32;
+        var top = inSettings ? 16 : (isFinite(musicTop) ? musicTop : 32);
         var stageScale = stage.getBoundingClientRect().height / stage.offsetHeight;
-        if (!stageScale || !(bottom > top)) return;
+        if (!stageScale) return;
         var face = corner.querySelector('.clock-face');
         if (!face) return;
         // Copy the actual header typography, including its selected size and fitted text.
@@ -83,7 +81,7 @@
         corner.style.top = top + 'px';
         corner.style.setProperty('--corner-clock-scale', '1');
         var height = face.getBoundingClientRect().height / stageScale;
-        var targetHeight = (bottom - top) * (inSettings ? 0.92 : 1.25);
+        var targetHeight = 87 * (inSettings ? 1.288 : 1.25);
         if (!(height > 0)) return;
         corner.style.height = targetHeight + 'px';
         corner.style.setProperty('--corner-clock-scale', String(targetHeight / height));
@@ -99,18 +97,18 @@
             var shelf = home.querySelector('.shelf:not(.hidden) .row-viewport');
             var edge = parseFloat(getComputedStyle(home).getPropertyValue('--edge')) || 120;
             var leftEdge = stageRect.left + edge * stageScale;
-            var rightEdge = stageRect.right - edge * stageScale;
             if (shelf && shelf.offsetWidth) {
                 var shelfRect = shelf.getBoundingClientRect();
                 var shelfStyle = getComputedStyle(shelf);
                 // Exclude the viewport's focus-ring padding, so the guides are the tile edges.
                 leftEdge = shelfRect.left + (parseFloat(shelfStyle.paddingLeft) || 0) * stageScale;
-                rightEdge = shelfRect.right - (parseFloat(shelfStyle.paddingRight) || 0) * stageScale;
             }
+            // Anchor the time itself to the app-card guide. The wider date stays centered
+            // underneath it rather than shifting the digits away from that guide.
+            var time = face.querySelector('.clock-time') || face;
             var left = (corner.getBoundingClientRect().left - stageRect.left
-                + leftEdge - face.getBoundingClientRect().left) / stageScale;
+                + leftEdge - time.getBoundingClientRect().left) / stageScale;
             stage.style.setProperty('--home-corner-clock-left', left + 'px');
-            home.style.setProperty('--home-resources-right', ((stageRect.right - rightEdge) / stageScale) + 'px');
         }
     }
 
@@ -123,8 +121,10 @@
         var inSettings = !!document.querySelector('#settings:not(.hidden), .settings-detail:not(.hidden)');
         var onHome = home && !home.classList.contains('hidden');
         var show = inSettings || (onHome && header.clock && header.clock.visible === false);
+        // The saver draws its own clock. The page it fades in over stays mounted for a moment, and a
+        // refresh in that moment used to show this clock, which then stayed on top, frozen.
+        if (current === 'screensaver') show = false;
         corner.classList.toggle('hidden', !show);
-        if (home && (!show || inSettings)) home.style.removeProperty('--home-resources-right');
         document.getElementById('stage').classList.toggle('corner-clock-in-settings', inSettings);
         if (show) {
             Appearance.renderClock(corner, now);
@@ -161,13 +161,17 @@
     function show(name, opts) {
         opts = opts || {};
         var def = views[name];
+        var previous = views[current];
+        if (current !== name && previous && previous.onLeave) previous.onLeave();
         if (!opts.back && !def.overlay && current && current !== name) def.from = current;
-        if (def.overlay) def.from = current;
+        // Reopening an overlay for a submenu must retain its real parent, not itself.
+        if (def.overlay && !opts.back && current !== name) def.from = current;
+        if (current === 'menu' && current !== name) menuRevision++;
         current = name;
         Object.keys(views).forEach(function (n) {
             var v = views[n];
             if (!v.el) return;
-            var visible = n === name || (def.overlay && n === def.from);
+            var visible = n === name || (def.overlay && n === def.from) || n === opts.keepVisible;
             v.el.classList.toggle('hidden', !visible);
         });
         if (def.onShow) def.onShow(opts);
@@ -432,19 +436,29 @@
     }
 
     var keyHook = null;   // e.g. HDMI shown inside the launcher swallows keys
+    var navigationRepeat = window.NavigationRepeat.create(function (key) {
+        return dispatchKey(key, null);
+    }, function () { return current; }, function () { return document.hidden; });
 
-    function onKey(e) {
-        var k = e.keyCode;
+    function preventKey(e) {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    }
+
+    function isNavigationKey(key) {
+        return key === KEY.UP || key === KEY.DOWN || key === KEY.LEFT || key === KEY.RIGHT;
+    }
+
+    function dispatchKey(k, e) {
         if (keyHook && keyHook(k)) {
-            e.preventDefault();
-            return;
+            preventKey(e);
+            return false;
         }
-        var def = views[current];
+        var def = views[current] || {};
         var handled = def.onKey ? def.onKey(k) : false;
-        if (handled === 'pass') return;
+        if (handled === 'pass') return false;
         if (handled) {
-            e.preventDefault();
-            return;
+            preventKey(e);
+            return true;
         }
         switch (k) {
             case KEY.UP: move(-1, 0); break;
@@ -457,7 +471,29 @@
                 break;
             case KEY.BACK: case KEY.ESC: case KEY.BACKSPACE: back(); break;
         }
-        e.preventDefault();
+        preventKey(e);
+        return true;
+    }
+
+    function onKey(e) {
+        var k = e.keyCode;
+        if (!isNavigationKey(k)) {
+            navigationRepeat.stop();
+            dispatchKey(k, e);
+            return;
+        }
+        // Ignore the TV/browser repeat stream and drive held navigation at one app-wide cadence.
+        if (e.repeat || navigationRepeat.isActive(k)) {
+            preventKey(e);
+            return;
+        }
+        navigationRepeat.stop();
+        var viewAtDown = current;
+        if (dispatchKey(k, e) && current === viewAtDown) navigationRepeat.start(k, viewAtDown);
+    }
+
+    function onKeyUp(e) {
+        navigationRepeat.keyup(e.keyCode);
     }
 
     var toastTimer = null;
@@ -555,12 +591,24 @@
     // options: [{ label, run, checked, mini, kind, value }]
     // opts.onBack: ◀ one-level-up callback (reopen parent). Back key always cancels the stack.
     // opts.detail: second prompt row under the title (muted supporting text).
+    // opts.stayOpen: browse/add actions keep their parent menu until explicit navigation/back.
+    // opts.onCancel: optional cleanup/resume callback after Back returns to the underlying view.
     var menuBack = null;
+    var menuCancel = null;
+    var menuRevision = 0;
 
     function menu(title, options, opts) {
         opts = opts || {};
+        if (opts.stayOpen && (!options || !options.length)) {
+            toast('No entries available');
+            return;
+        }
         menuBack = opts.onBack || null;
-        menuOpts = options || [];
+        menuCancel = opts.onCancel || null;
+        menuRevision++;
+        menuOpts = opts.stayOpen ? (options || []).map(function (option) {
+            return Object.assign({ stayOpen: true }, option);
+        }) : (options || []);
         menuFocus = 0;
         for (var i = 0; i < menuOpts.length; i++) {
             if (menuOpts[i].checked || menuOpts[i].current) {
@@ -637,7 +685,14 @@
             overlay: true,
             // Back = cancel the whole menu stack (do not reopen a parent submenu).
             onBack: function () {
+                var cancel = menuCancel;
+                menuCancel = null;
                 menuBack = null;
+                if (cancel) {
+                    show(views.menu.from, { back: true });
+                    cancel();
+                    return true;
+                }
                 return false;
             },
             hints: function () {
@@ -647,7 +702,7 @@
                 if (cur.alt) keys.push(['Right', cur.altLabel || 'More']);
                 if (cur.alt2 && !menuBack) keys.push(['Left', cur.alt2Label || 'More']);
                 else keys.push(['◀', menuBack ? 'Back' : 'Close']);
-                keys.push(['Back', 'Cancel']);
+                keys.push(['Back', menuCancel ? 'Back' : 'Cancel']);
                 return keys;
             },
             rows: function () { return children($('menu-list')).map(function (li) { return [li]; }); },
@@ -662,6 +717,7 @@
                     if (menuBack) {
                         var up = menuBack;
                         menuBack = null;
+                        menuCancel = null;
                         show(views.menu.from, { back: true });
                         up();
                         return true;
@@ -677,7 +733,7 @@
                 return false;
             },
             activate: function (o) {
-                if (o.keep) {
+                if (o.keep || o.stayOpen) {
                     if (o.run) o.run();
                     return;
                 }
@@ -686,6 +742,11 @@
             }
         });
         document.addEventListener('keydown', onKey);
+        document.addEventListener('keyup', onKeyUp);
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) navigationRepeat.stop();
+        });
+        window.addEventListener('blur', navigationRepeat.stop);
     }
 
     window.UI = {
@@ -701,6 +762,7 @@
         refresh: refresh,
         setFocus: setFocus,
         focusOn: focusOn,
+        moveFocus: move,
         resetScroll: resetScroll,
         // For state changes that redraw hints without switching view.
         refreshHints: function () { renderHints(views[current]); },
@@ -710,6 +772,7 @@
         busyShow: busyShow,
         busyHide: busyHide,
         menu: menu,
+        menuVersion: function () { return menuRevision; },
         init: init,
         current: function () { return current; },
         from: function () { return views[current] && views[current].from; },

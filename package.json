@@ -1,6 +1,6 @@
 {
   "name": "arn0-tv-launcher",
-  "version": "0.9.12",
+  "version": "0.9.15",
   "private": true,
   "description": "Minimal remote-friendly launcher for a Samsung Tizen TV",
   "engines": {
@@ -13,6 +13,7 @@
     "test": "node --test test/*.test.mjs",
     "devlog": "node scripts/devlog-server.mjs",
     "icon": "node scripts/make-icon.mjs",
+    "pack:shard": "node scripts/pack-shard.mjs",
     "fetch-assets": "node scripts/fetch-assets.mjs",
     "lint": "eslint .",
     "check": "npm run lint && npm test"

@@ -37,19 +37,20 @@
     // pointing at the wrong place.
     var quickMenuBusy = false;
     function quickAsyncStep(promise, onDone) {
-        if (quickMenuBusy) return;
+        if (quickMenuBusy) { Promise.resolve(promise).catch(function () {}); return; }
         quickMenuBusy = true;
-        UI.busy(promise).then(function (value) {
+        var from = UI.current();
+        var version = UI.menuVersion();
+        function finish(value, failed) {
             quickMenuBusy = false;
-            onDone(value, false);
-        }, function () {
-            quickMenuBusy = false;
-            onDone(null, true);
-        });
+            if (document.hidden || UI.current() !== from || UI.menuVersion() !== version) return;
+            onDone(value, failed);
+        }
+        UI.busy(promise).then(function (value) { finish(value, false); }, function () { finish(null, true); });
     }
 
     // Hold OK on an app / console / quick pick to rearrange on Home (no Settings).
-    var HOLD_MS = 600;
+    var HOLD_MS = 400;
     var holdTimer = null;
     var holdEl = null;
     var holdFired = false;
@@ -430,10 +431,10 @@
     }
 
     // Consoles row and Quick picks share this picker: choose the drive sitting in the port you want.
-    function pickUsbSlot(onPick) {
+    function pickUsbSlot(onPick, opts) {
         var drives = window.USB ? USB.drives() : [];
         if (!drives.length) {
-            UI.toast('Plug a USB drive into the port you want first');
+            UI.toast('No USB drives found — plug one in and try again');
             return;
         }
         UI.menu('USB port', drives.map(function (drive) {
@@ -442,7 +443,7 @@
                 value: [drive.size, 'port ' + drive.port].filter(Boolean).join(' · '),
                 run: function () { onPick(drive.port); }
             };
-        }));
+        }), opts);
     }
 
     function addUsbToConsoleRow(port) {
@@ -494,7 +495,7 @@
     function quickPickFullLabel(item) {
         if (item.type === 'app') return 'App · ' + (item.label || 'App');
         if (item.type === 'radio') {
-            return (isCustomRadio(item) ? 'Your list · ' : 'Radio Record · ') + (item.label || 'Station');
+            return (isCustomRadio(item) ? 'Your list · ' : (/^rb:/.test(item.id || '') ? 'Radio Browser · ' : 'Removed radio · ')) + (item.label || 'Station');
         }
         if (item.type === 'radio-list') return 'Your list · all streams';
         if (item.type === 'soma') return 'SomaFM · ' + (item.label || 'Station');
@@ -999,6 +1000,7 @@
                         return true;
                     }
                     qpHoldFired = false;
+                    if (window.HoldRing) HoldRing.start(HOLD_MS);
                     qpHoldTimer = setTimeout(function () {
                         qpHoldTimer = null;
                         qpHoldFired = true;
@@ -1196,6 +1198,7 @@
                         return true;
                     }
                     cmHoldFired = false;
+                    if (window.HoldRing) HoldRing.start(HOLD_MS);
                     cmHoldTimer = setTimeout(function () {
                         cmHoldTimer = null;
                         cmHoldFired = true;
@@ -1418,7 +1421,7 @@
         return (track.scrollWidth || 0) - shelfViewWidth(track.parentNode) > 32;
     }
 
-    // Clip half-tiles; show gear-column ▶ only when there is real overflow (ignore subpixel).
+    // Clip half-tiles; show right-margin ▶ only when there is real overflow (ignore subpixel).
     function syncShelfMore(shelf, track) {
         if (!shelf) return;
         if (!track || !track.classList.contains('row-track')) {
@@ -1647,6 +1650,7 @@
         if (holdTimer || holdDone) return;
         holdEl = el;
         holdFired = false;
+        if (window.HoldRing) HoldRing.start(HOLD_MS);
         holdTimer = setTimeout(function () {
             holdTimer = null;
             holdFired = true;
@@ -1968,20 +1972,20 @@
         return true;
     }
 
-    var GEAR_IDLE_MS = 3000;
-    var gearIdleTimer = null;
+    var HOME_IDLE_MS = 3000;
+    var homeIdleTimer = null;
     var idleFocusEl = null;
 
-    function resetGearIdleTimer() {
+    function resetHomeIdleTimer() {
         var home = $('home');
         if (!home) return;
         if (idleFocusEl) idleFocusEl.classList.remove('idle-focus-hidden');
         idleFocusEl = null;
-        home.classList.remove('home-idle', 'gear-idle-hidden');
+        home.classList.remove('home-idle');
         var hints = $('hints');
         if (hints) hints.classList.remove('idle-hidden');
-        clearTimeout(gearIdleTimer);
-        gearIdleTimer = setTimeout(function () {
+        clearTimeout(homeIdleTimer);
+        homeIdleTimer = setTimeout(function () {
             if (!UI.isVisible('home') || rearrange.active) return;
             home.classList.add('home-idle');
             var hints = $('hints');
@@ -1991,16 +1995,7 @@
                 focused.classList.add('idle-focus-hidden');
                 idleFocusEl = focused;
             }
-            var gear = $('gear');
-            if (gear && !gear.classList.contains('focused')) {
-                home.classList.add('gear-idle-hidden');
-            }
-        }, GEAR_IDLE_MS);
-    }
-
-    function isTopChrome(el) {
-        if (!el) return false;
-        return isMusicControl(el) || el === $('gear');
+        }, HOME_IDLE_MS);
     }
 
     function isMusicControl(el) {
@@ -2042,7 +2037,7 @@
     function quickActionMenu(title, options, opts) {
         UI.menu(title, options.map(function (option) {
             return Object.assign({ kind: 'action' }, option);
-        }), opts);
+        }), Object.assign({ stayOpen: true }, opts || {}));
     }
 
     function quickPickerRoot() {
@@ -2060,7 +2055,7 @@
                 addQuickPick({ type: 'screensaver', label: 'Screen Saver' });
             } },
             { label: 'USB drive', value: 'Pick a port', run: function () {
-                pickUsbSlot(function (n) { addQuickPick(usbQuickPick(n)); });
+                pickUsbSlot(function (n) { addQuickPick(usbQuickPick(n)); }, { onBack: quickPickerRoot, stayOpen: true });
             } },
             { label: 'TV Settings', value: 'Open TV Settings', run: function () {
                 addQuickPick({ type: 'tvsettings', id: 'arn0:tvsettings', label: 'TV Settings' });
@@ -2068,7 +2063,7 @@
             { label: 'Samsung Home', value: 'Smart Hub', run: function () {
                 addQuickPick({ type: 'samsung-home', label: 'Samsung Home' });
             } }
-        ]);
+        ], { stayOpen: true });
     }
 
     function openQuickConsoles() {
@@ -2120,9 +2115,11 @@
                 if (window.SettingsConsoles && SettingsConsoles.add) SettingsConsoles.add();
             } },
             { label: 'App', value: 'Browse', run: openAddAppToConsoleRow },
-            { label: 'USB drive', value: 'Pick a port', run: function () { pickUsbSlot(addUsbToConsoleRow); } },
-            { label: 'Cancel', kind: 'action' }
-        ]);
+            { label: 'USB drive', value: 'Pick a port', run: function () {
+                pickUsbSlot(addUsbToConsoleRow, { onBack: openAddToConsoleRow, stayOpen: true });
+            } },
+            { label: 'Cancel', kind: 'action', stayOpen: false }
+        ], { stayOpen: true });
     }
 
     function openAddAppToConsoleRow() {
@@ -2179,99 +2176,9 @@
         }), { onBack: root });
     }
 
+    // Same station picker as the screen saver's music menu; here a pick becomes a Quick pick.
     function openQuickRadio() {
-        UI.menu('Add radio shortcut', [
-            { label: 'Radio Record', value: 'Browse', run: function () { openQuickRadioGenres('record'); } },
-            { label: 'SomaFM', value: 'Browse', run: function () { openQuickRadioGenres('soma'); } },
-            { label: 'Your list', value: 'Browse', run: openQuickYourList }
-        ], { onBack: quickPickerRoot });
-    }
-
-    function quickRadioSource(key) {
-        if (key === 'record') {
-            return {
-                name: 'Radio Record',
-                refresh: function () { return window.RadioRecord ? RadioRecord.refresh() : Promise.resolve([]); },
-                groups: function () {
-                    return window.RadioRecord && Music.radioStations
-                        ? RadioRecord.groupByGenre(Music.radioStations()) : [];
-                }
-            };
-        }
-        return {
-            name: 'SomaFM',
-            refresh: function () { return window.SomaFM ? SomaFM.refresh() : Promise.resolve([]); },
-            groups: function () {
-                return window.SomaFM ? SomaFM.groupByGenre(SomaFM.current()) : [];
-            }
-        };
-    }
-
-    function openQuickRadioGenres(key) {
-        var source = quickRadioSource(key);
-        quickAsyncStep(source.refresh(), function () {
-            var groups = source.groups();
-            if (!groups.length) {
-                UI.toast(source.name + ' unavailable — check the connection');
-                return;
-            }
-            UI.menu('Add ' + source.name + ' · Genre', groups.map(function (group) {
-                return {
-                    label: group.genre,
-                    value: String(group.channels.length),
-                    run: function () { openQuickRadioStations(key, group); }
-                };
-            }), { onBack: openQuickRadio });
-        });
-    }
-
-    function openQuickRadioStations(key, group) {
-        var source = quickRadioSource(key);
-        quickActionMenu('Add ' + source.name + ' · ' + group.genre, group.channels.map(function (station) {
-            var type = key === 'soma' ? 'soma' : 'radio';
-            return {
-                label: station.title,
-                run: function () { addQuickPick({ type: type, id: station.id, label: station.title }); }
-            };
-        }), { onBack: function () { openQuickRadioGenres(key); } });
-    }
-
-    function openQuickYourList() {
-        var stations = Music.customStations ? Music.customStations() : [];
-        var options = [];
-        if (stations.length > 1) {
-            options.push({
-                label: 'Your list · all ' + stations.length + ' streams (Next steps through)',
-                run: function () {
-                    addQuickPick({ type: 'radio-list', id: 'yourlist', label: 'Your list' });
-                }
-            });
-        }
-        stations.forEach(function (station) {
-            options.push({
-                label: station.title,
-                run: function () {
-                    addQuickPick({ type: 'radio', id: station.id, label: station.title });
-                }
-            });
-        });
-        options.push({ label: 'Add custom stream URL…', run: addQuickRadioUrl });
-        quickActionMenu('Add from Your list', options, { onBack: openQuickRadio });
-    }
-
-    function addQuickRadioUrl() {
-        if (!window.SettingsCore || !SettingsCore.rename) {
-            UI.toast('Custom radio entry is unavailable');
-            return;
-        }
-        SettingsCore.rename('https://', function (url) {
-            var entry = Music.addCustomUrl(url);
-            if (!entry) {
-                UI.toast('Enter an HTTPS stream URL');
-                return;
-            }
-            addQuickPick({ type: 'radio', id: 'custom:' + entry.id, label: entry.title });
-        }, { title: 'Custom stream URL', maxLength: 200 });
+        RadioPicker.open({ add: true, onBack: quickPickerRoot, onSelect: addQuickPick });
     }
 
     function openQuickPlaylists() {
@@ -2397,58 +2304,12 @@
         Wallpaper.ensureLiveQuiet();
     }
 
-    function playQuickSoma(id) {
-        if (!window.SomaFM) {
-            UI.toast('SomaFM is unavailable');
-            return;
-        }
-        function resolveChannel(channels) {
-            var channel = (channels || []).find(function (entry) { return entry.id === id; });
-            if (!channel) {
-                UI.toast('This SomaFM channel is no longer available');
-                return;
-            }
-            UI.busy(SomaFM.resolve(channel)).then(function (urls) {
-                if (!urls.length) {
-                    UI.toast('Could not load this SomaFM channel');
-                    return;
-                }
-                Music.setSomaChannel(channel, urls, true);
-            }, function () { UI.toast('Could not load this SomaFM channel'); });
-        }
-        var cached = SomaFM.current ? SomaFM.current() : [];
-        if (cached.some(function (entry) { return entry.id === id; })) resolveChannel(cached);
-        else UI.busy(SomaFM.refresh()).then(resolveChannel, function () { resolveChannel(SomaFM.current()); });
-    }
-
-    function playQuickRadioList() {
-        var stations = Music.customStations ? Music.customStations() : [];
-        if (!stations.length) {
-            UI.toast('Your list is empty');
-            return;
-        }
-        if (Music.setRadioNav) Music.setRadioNav('list');
-        var current = Prefs.get().music.radioId;
-        var resume = stations.some(function (s) { return s.id === current; }) ? current : stations[0].id;
-        Music.setRadio(resume, true);
-    }
-
     function runQuickPick(pick) {
         if (!pick) return;
         if (pick.type === 'app') {
             launchApp({ id: pick.id, label: pick.label });
-        } else if (pick.type === 'radio') {
-            var stations = (Music.radioStations ? Music.radioStations() : []).concat(
-                Music.customStations ? Music.customStations() : []);
-            if (!stations.some(function (station) { return station.id === pick.id; })) {
-                UI.toast('This radio station is no longer available');
-                return;
-            }
-            Music.setRadio(pick.id, true);
-        } else if (pick.type === 'soma') {
-            playQuickSoma(pick.id);
-        } else if (pick.type === 'radio-list') {
-            playQuickRadioList();
+        } else if (pick.type === 'radio' || pick.type === 'soma' || pick.type === 'radio-list') {
+            RadioPicker.play(pick);
         } else if (pick.type === 'live-provider') {
             activateLiveProviderPick(pick);
         } else if (pick.type === 'playlist') {
@@ -2496,6 +2357,7 @@
         if (holdTimer || holdDone) return;
         holdEl = el;
         holdFired = false;
+        if (window.HoldRing) HoldRing.start(HOLD_MS);
         holdTimer = setTimeout(function () {
             holdTimer = null;
             holdFired = true;
@@ -2549,13 +2411,21 @@
         });
     }
 
+    var allGridSignature = null;
+
     function renderAll() {
         var grid = $('all-grid');
+        var items = Apps.allSorted(state.apps, state.showEverything, true);
+        var cols = window.Appearance && Appearance.gridCols ? Appearance.gridCols() : GRID_COLS;
+        var signature = JSON.stringify([iconBgBoost(), cols, items]);
+        $('all-count').textContent = items.length + ' apps';
+        // Keep loaded <img> elements and the current scroll position across visits. Recreating
+        // them would flash placeholders even when the processed image data is already cached.
+        if (signature === allGridSignature && grid.children.length === items.length) return;
         grid.innerHTML = '';
         UI.resetScroll(grid);
-        var items = Apps.allSorted(state.apps, state.showEverything, true);
         items.forEach(function (item) { grid.appendChild(appTile(item, true)); });
-        $('all-count').textContent = items.length + ' apps';
+        allGridSignature = signature;
     }
 
     // All apps can contain hundreds of entries. Keep the grid available for focus navigation,
@@ -2582,6 +2452,8 @@
         }
     }
 
+    var labLogHooked = false;
+
     function renderLab() {
         var actions = [
             { label: 'Send installed app list to log', run: labDumpApps },
@@ -2591,7 +2463,9 @@
         if (window.Sound) actions = actions.concat(Sound.actions());
         if (window.Weather) actions = actions.concat(Weather.actions());
         if (window.RenderProbe) actions = actions.concat(RenderProbe.actions());
+        if (window.Screensaver && Screensaver.actions) actions = actions.concat(Screensaver.actions());
         if (window.PlatformProbe) actions = actions.concat(PlatformProbe.actions());
+        if (window.ScreenOff) actions = actions.concat(ScreenOff.actions());
         if (window.SystemInfo) actions = actions.concat(SystemInfo.actions());
         if (window.Music) actions = actions.concat(Music.actions());
         if (window.Subsonic) actions = actions.concat(Subsonic.actions());
@@ -2612,7 +2486,10 @@
             list.appendChild(li);
         });
         paintLabLog();
-        DevLog.onLine(paintLabLog);
+        if (!labLogHooked) {
+            labLogHooked = true;
+            DevLog.onLine(paintLabLog);
+        }
     }
 
     function paintLabLog() {
@@ -2729,6 +2606,81 @@
         }
     }
 
+    function headerContentBounds(node) {
+        if (!node) return null;
+        var bounds = null;
+        var range = document.createRange();
+        function include(rect) {
+            if (!rect.width || !rect.height) return;
+            if (!bounds) {
+                bounds = { left: rect.left, right: rect.right };
+                return;
+            }
+            bounds.left = Math.min(bounds.left, rect.left);
+            bounds.right = Math.max(bounds.right, rect.right);
+        }
+        function measure(child) {
+            if (child.nodeType === 3) {
+                if (!child.textContent.trim()) return;
+                range.selectNodeContents(child);
+                include(range.getBoundingClientRect());
+            } else if (child.nodeType === 1) {
+                if (!child.getClientRects().length || getComputedStyle(child).visibility === 'hidden') return;
+                if (child.localName === 'svg') include(child.getBoundingClientRect());
+                else Array.prototype.forEach.call(child.childNodes, measure);
+            }
+        }
+        measure(node);
+        return bounds;
+    }
+
+    function symmetricHeaderShift(leftGap, rightGap) {
+        return (leftGap - rightGap) / 2;
+    }
+
+    // Shift each zone's visible content until its inner edge is equally far from the divider.
+    // Measure rendered text/icons so clock size, locale, and forecast content need no fixed offsets.
+    function fitHeaderPair() {
+        var home = $('home');
+        var clock = home && home.querySelector('.clock');
+        if (!home || !clock) return;
+        var zones = [home.querySelector('.clock-main'), $('home-weather')].filter(function (node) {
+            return node && node.getClientRects().length;
+        });
+        zones.forEach(function (node) { node.style.setProperty('--home-zone-content-shift-x', '0px'); });
+        if (!home.classList.contains('header-pair') || zones.length !== 2 || !clock.offsetWidth) return;
+        zones.sort(function (a, b) {
+            return (parseInt(a.style.order, 10) || 0) - (parseInt(b.style.order, 10) || 0);
+        });
+        var scale = clock.getBoundingClientRect().width / clock.offsetWidth;
+        if (!scale) return;
+        var gap = parseFloat(getComputedStyle(clock).columnGap || getComputedStyle(clock).gap);
+        if (!isFinite(gap)) gap = 36;
+        var lineX = zones[1].getBoundingClientRect().left - gap * scale / 2;
+        var left = headerContentBounds(zones[0]);
+        var right = headerContentBounds(zones[1]);
+        if (!left || !right) return;
+        var shift = symmetricHeaderShift(lineX - left.right, right.left - lineX) / scale;
+        // Move only the visible contents, not the zones: the divider is attached to the second zone.
+        zones.forEach(function (node) { node.style.setProperty('--home-zone-content-shift-x', shift + 'px'); });
+    }
+
+    // Resources keep their screen-edge position and follow the header vertically.
+    // Reuse its measurement; never resize or move the player.
+    function positionHomeResources(home, bounds, scaleY) {
+        var stats = $('home-system');
+        if (!stats || stats.classList.contains('hidden') || !bounds) {
+            home.style.removeProperty('--home-resources-top');
+            return;
+        }
+        if (document.hidden || home.classList.contains('hidden') || !stats.offsetHeight) return;
+        var origin = home.getBoundingClientRect();
+        // Match the bottom of the visible header text, not the padded plate.
+        var bottom = (bounds.bottom - origin.top) / scaleY;
+        var top = Math.max(16, bottom - stats.offsetHeight);
+        home.style.setProperty('--home-resources-top', top + 'px');
+    }
+
     // Measure visible text and icons, then undo #stage scaling before writing CSS coordinates.
     function updateHeaderPlate() {
         var home = $('home');
@@ -2772,6 +2724,7 @@
             measure(weather);
         }
         clock.style.setProperty('--header-plate-display', bounds ? 'block' : 'none');
+        positionHomeResources(home, bounds, scaleY);
         if (!bounds) return;
         var padX = 24;
         var padY = 18;
@@ -2782,14 +2735,29 @@
     }
 
     function updateClock() {
+        if (document.hidden) return;
+        var home = $('home');
+        // A menu can own focus while Home and its corner clock remain visible underneath.
+        var homeVisible = !!(home && !home.classList.contains('hidden'));
+        var settingsVisible = !!document.querySelector('#settings:not(.hidden), .settings-detail:not(.hidden)');
+        if (!homeVisible && !settingsVisible) {
+            UI.updateCornerClock();
+            return;
+        }
         var d = Appearance.now();
-        Appearance.renderClock($('home-clock'), d);
-        fitHeaderClock();
+        if (homeVisible) {
+            if (!home.classList.contains('clock-hidden')) {
+                Appearance.renderClock($('home-clock'), d);
+                fitHeaderClock();
+                fitHeaderPair();
+            }
+            updateHeaderPlate();
+        }
         UI.updateCornerClock(d);
-        updateHeaderPlate();
     }
 
     function updateWeather() {
+        if (!UI.isVisible('home')) return;
         var el = $('home-weather');
         var clock = document.querySelector('#home .clock');
         var sep = $('home-music-sep');
@@ -2827,7 +2795,9 @@
             week.appendChild(day);
         });
         updateHeaderSeparators();
+        fitWeatherDetail();
         fitWeekTemps();
+        fitHeaderPair();
         updateHeaderPlate();
     }
 
@@ -2851,7 +2821,34 @@
         visible.slice(1).forEach(function (node) { node.classList.add('header-separator'); });
         home.classList.toggle('header-pair', visible.length === 2);
         fitHeaderClock();
+        fitHeaderPair();
         updateHeaderPlate();
+    }
+
+    // Give normal city/condition lines the full larger size; shrink unusually long names
+    // only as needed rather than clipping them or widening the weather column.
+    function fitWeatherDetail() {
+        var detail = $('home-wx-detail');
+        if (!detail || !detail.clientWidth) return;
+        detail.style.fontSize = '';
+        detail.style.whiteSpace = 'nowrap';
+        var size = parseFloat(getComputedStyle(detail).fontSize) || 24;
+        // scrollWidth is never smaller than clientWidth, even for short text. Measure
+        // the text itself so a rounding allowance cannot shrink every city to 18px.
+        var scale = detail.offsetWidth ? detail.getBoundingClientRect().width / detail.offsetWidth : 1;
+        var range = document.createRange();
+        range.selectNodeContents(detail);
+        function textWidth() { return range.getBoundingClientRect().width / (scale || 1); }
+        var available = Math.max(1, detail.clientWidth - 2);
+        var width = textWidth();
+        if (width > available) {
+            size = Math.max(18, Math.floor(size * available / width));
+            detail.style.fontSize = size + 'px';
+            while (size > 18 && textWidth() > available) {
+                detail.style.fontSize = (--size) + 'px';
+            }
+        }
+        detail.style.whiteSpace = '';
     }
 
     // Shrinks a day's max/min text just enough to fit its column (Fahrenheit's 3-digit highs —
@@ -2877,8 +2874,8 @@
         });
     }
 
-    // ---------- Optional Home display: CPU / memory / storage, one line top-right of Home.
-    // Home uses only the TV's lightweight Tizen readings; detailed Vetro polling stays on-demand in System.
+    // ---------- Optional Home resources: icon/value stack below Settings.
+    // Home uses aggregate CPU from our lightweight service plus Tizen memory/storage; no Vetro polling.
     var SYS_REFRESH_MS = 5000;
 
     function systemStatsOn() {
@@ -2891,46 +2888,40 @@
         return '';
     }
 
+    function storageFreeLabel(bytes) {
+        if (typeof bytes !== 'number' || !isFinite(bytes) || bytes < 0) return 'n/a';
+        if (bytes === 0) return '0 GB';
+        var gb = bytes / (1024 * 1024 * 1024);
+        var rounded = gb < 10 ? Math.round(gb * 10) / 10 : Math.round(gb);
+        return (rounded < 10 && rounded % 1 ? rounded.toFixed(1) : String(rounded)) + ' GB';
+    }
+
+    var SYS_ICONS = {
+        CPU: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6"/>' +
+            '<path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>',
+        Memory: '<rect x="3" y="6" width="18" height="11" rx="2"/><path d="M7 10v3m5-3v3m5-3v3M6 17v3m4-3v3m4-3v3m4-3v3"/>',
+        Storage: '<path d="m5 4-2 9v6a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-6l-2-9zM3 13h18"/><path d="M16 17h2"/>'
+    };
+
     function setSysItem(itemEl, fraction, label, value) {
         if (!itemEl) return;
         itemEl.textContent = '';
-        itemEl.appendChild(el('span', 'home-sys-label', label));
-        itemEl.appendChild(el('span', 'home-sys-value', value));
-        itemEl.className = 'home-sys-item' + (fraction != null ? (' ' + sysLevelClass(fraction)) : '');
+        var icon = el('span', 'home-sys-icon');
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' +
+            'stroke-linecap="round" stroke-linejoin="round">' + (SYS_ICONS[label] || '') + '</svg>';
+        itemEl.appendChild(icon);
+        var displayValue = label === 'Memory' ? '' : value;
+        if (label === 'CPU') displayValue = displayValue.replace(/%$/, ' %');
+        var display = el('span', 'home-sys-value', displayValue);
+        if (label === 'Memory') display.appendChild(el('span', 'home-sys-dot'));
+        itemEl.appendChild(display);
+        itemEl.setAttribute('role', 'img');
+        itemEl.setAttribute('aria-label', (label === 'Storage' ? 'Storage free' : label) + ': ' + value);
+        itemEl.className = 'home-sys-item' + (fraction != null ? (' ' + (sysLevelClass(fraction) || 'normal')) : '');
     }
 
     var sysUnavailableLogged = false;
-
-    // Keep a fixed-width player with its text viewport ending at the final Storage glyph.
-    // Long metadata scrolls inside that player without moving its controls.
-    function alignMusicToStats() {
-        var stats = $('home-system');
-        var first = $('home-sys-cpu');
-        var last = $('home-sys-storage');
-        var home = $('home');
-        if (!stats || !first || !last || !home || stats.classList.contains('hidden')) {
-            if (home) {
-                home.style.removeProperty('--music-row-width');
-                home.style.removeProperty('--music-right');
-            }
-            return;
-        }
-        var value = last.querySelector('.home-sys-value');
-        if (!value) return;
-        var range = document.createRange();
-        range.selectNodeContents(value);
-        var textRight = range.getBoundingClientRect().right;
-        var statsRect = stats.getBoundingClientRect();
-        // Preview scales the 1920px stage to the browser. Convert back to layout pixels.
-        var scale = stats.offsetWidth ? statsRect.width / stats.offsetWidth : 1;
-        var width = (textRight - first.getBoundingClientRect().left) / (scale || 1);
-        // Keep only the text's internal gap here; CSS adds the shared clock-matched inset.
-        var right = (statsRect.right - textRight) / (scale || 1);
-        if (width > 0) {
-            home.style.setProperty('--music-row-width', width + 'px');
-            home.style.setProperty('--music-right', right + 'px');
-        }
-    }
 
     function renderSystemStats(snap) {
         var cpu = snap.cpu;
@@ -2939,14 +2930,16 @@
 
         var mem = snap.memory;
         var status = mem.ok && mem.value && mem.value.status;
-        var memLevel = status === 'CRITICAL' ? 1 : (status === 'WARNING' ? 0.7 : (status ? 0 : null));
-        var memoryValue = status ? (status.charAt(0) + status.slice(1).toLowerCase()) : 'N/A';
+        var knownStatus = ['NORMAL', 'WARNING', 'CRITICAL'].indexOf(status) >= 0;
+        var memLevel = knownStatus ? (status === 'CRITICAL' ? 1 : (status === 'WARNING' ? 0.7 : 0)) : null;
+        var memoryValue = knownStatus ? (status.charAt(0) + status.slice(1).toLowerCase()) : 'Unknown';
         setSysItem($('home-sys-mem'), memLevel, 'Memory', memoryValue);
 
         var units = (snap.storage.ok && snap.storage.value && snap.storage.value.units) || [];
         var unit = units[0];
         var usable = unit && typeof unit.capacity === 'number' && typeof unit.availableCapacity === 'number'
-            && unit.capacity > 0;
+            && isFinite(unit.capacity) && isFinite(unit.availableCapacity) && unit.capacity > 0
+            && unit.availableCapacity >= 0 && unit.availableCapacity <= unit.capacity;
         // The system partition alone can already use most of a TV's small flash storage, so a
         // used-percentage threshold turns yellow out of the box on plenty of healthy TVs. What
         // actually matters is how much room is left to write to — flagged in absolute MB instead:
@@ -2954,9 +2947,8 @@
         var freeMB = usable ? unit.availableCapacity / (1024 * 1024) : null;
         var storageLevel = freeMB == null ? null : (freeMB <= 100 ? 1 : (freeMB <= 500 ? 0.7 : 0));
         setSysItem($('home-sys-storage'), storageLevel, 'Storage',
-            usable ? SystemInfo.gbPair(unit.capacity - unit.availableCapacity, unit.capacity) : 'n/a');
+            usable ? storageFreeLabel(unit.availableCapacity) : 'n/a');
 
-        alignMusicToStats();
 
         // Once, not every tick: tells us from a real device whether this TV's sandboxed
         // systeminfo supports these aspects at all (see Settings → Advanced → System for detail).
@@ -2968,9 +2960,9 @@
     }
 
     function tickSystemStats() {
-        if (!systemStatsOn() || !UI.isVisible('home') || !window.SystemInfo) return;
-        SystemInfo.snapshot().then(function (snap) {
-            if (!systemStatsOn() || !UI.isVisible('home')) return;
+        if (document.hidden || !systemStatsOn() || !UI.isVisible('home') || !window.SystemInfo) return;
+        SystemInfo.snapshot({ includeCpuTotal: true }).then(function (snap) {
+            if (document.hidden || !systemStatsOn() || !UI.isVisible('home')) return;
             renderSystemStats(snap);
         });
     }
@@ -2980,7 +2972,7 @@
         var el = $('home-system');
         var on = systemStatsOn();
         if (el) el.classList.toggle('hidden', !on);
-        alignMusicToStats();
+        updateHeaderPlate();
         if (on) tickSystemStats();
     }
 
@@ -3005,8 +2997,19 @@
     var listeners = [];
 
     function setApps(apps) {
-        var sig = apps.map(function (a) { return a.id + '|' + a.name + '|' + a.show; }).join(',');
+        var sig = JSON.stringify(apps.map(function (a) {
+            return [a.id, a.name, a.show, a.iconPath || '', a.version || ''];
+        }));
         if (sig === state.appsSig) return;
+        var previous = Object.create(null);
+        state.apps.forEach(function (app) { previous[app.id] = app; });
+        apps.forEach(function (app) {
+            var old = previous[app.id];
+            if (old && (old.iconPath !== app.iconPath || (old.version || '') !== (app.version || ''))) {
+                delete iconCache[old.iconPath];
+                delete iconCache[app.iconPath];
+            }
+        });
         state.appsSig = sig;
         state.apps = apps;
         renderHome();
@@ -3020,7 +3023,7 @@
         state.lastFetch = Date.now();
         return Apps.getInstalledApps().then(function (apps) {
             var list = Apps.launchable(apps).map(function (a) {
-                return { id: a.id, name: a.name, show: a.show, iconPath: a.iconPath || '' };
+                return { id: a.id, name: a.name, show: a.show, iconPath: a.iconPath || '', version: a.version || '' };
             });
             writeCache(list);
             if (document.hidden) state.pendingApps = list;
@@ -3034,9 +3037,65 @@
     }
 
     function refreshAppsIfDue() {
-        if (state.tvMode ||
+        if (document.hidden || !UI.isVisible('home') || state.tvMode ||
                 (window.Screensaver && Screensaver.isOpen && Screensaver.isOpen())) return;
-        if (Date.now() - state.lastFetch >= REFRESH_AFTER_MS) loadApps();
+        if (state.lastFetch && Date.now() - state.lastFetch >= REFRESH_AFTER_MS) loadApps();
+    }
+
+    var settingsUpTimer = null;
+    var settingsUpHeld = false;
+    var settingsUpFired = false;
+    var settingsUpCancelled = false;
+
+    function settingsHoldAllowed() {
+        return !document.hidden && UI.current() === 'home' && !state.tvMode && !rearrange.active &&
+            !(window.Screensaver && Screensaver.isOpen && Screensaver.isOpen());
+    }
+
+    function cancelSettingsUp() {
+        clearTimeout(settingsUpTimer);
+        settingsUpTimer = null;
+        if (settingsUpHeld) settingsUpCancelled = true;
+    }
+
+    function resetSettingsUp() {
+        cancelSettingsUp();
+        settingsUpHeld = false;
+        settingsUpFired = false;
+        settingsUpCancelled = false;
+    }
+
+    function registerSettingsHold() {
+        // Capture repeat events until release, including after Settings opens, so the same
+        // physical hold cannot continue navigating inside the newly opened page.
+        document.addEventListener('keydown', function (e) {
+            if (e.keyCode !== KEY.UP) { cancelSettingsUp(); return; }
+            if (!settingsUpHeld && (!settingsHoldAllowed() || e.repeat)) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (settingsUpHeld) return;
+            settingsUpHeld = true;
+            settingsUpFired = false;
+            settingsUpCancelled = false;
+            if (window.HoldRing) HoldRing.start(HOLD_MS);
+            settingsUpTimer = setTimeout(function () {
+                settingsUpTimer = null;
+                if (!settingsHoldAllowed()) { settingsUpCancelled = true; return; }
+                settingsUpFired = true;
+                UI.show('settings');
+            }, HOLD_MS);
+        }, true);
+        document.addEventListener('keyup', function (e) {
+            if (e.keyCode !== KEY.UP || !settingsUpHeld) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            var tap = !settingsUpFired && !settingsUpCancelled && settingsHoldAllowed();
+            resetSettingsUp();
+            if (tap) UI.moveFocus(-1, 0);
+        }, true);
+        document.addEventListener('visibilitychange', function () { if (document.hidden) resetSettingsUp(); });
+        window.addEventListener('blur', resetSettingsUp);
+        window.addEventListener('pagehide', resetSettingsUp);
     }
 
     function registerKeys() {
@@ -3050,17 +3109,26 @@
     function registerViews() {
         UI.register('home', {
             el: $('home'),
-            startRow: 1,
+            startRow: 0,
             wrap: true,
             // Catches photo / live changes made in Settings so Quick picks thumbnails
             // reflect them as soon as Home is shown again (not just on the next app refresh).
-            onShow: function () {
-                resetGearIdleTimer();
+            onShow: function (opts) {
+                resetHomeIdleTimer();
                 if (shelfMode() === 'quick') renderHome();
+                if (window.Music && Music.renderBar) Music.renderBar();
+                updateClock();
+                updateWeather();
+                refreshAppsIfDue();
                 tickSystemStats();
                 fitWeekTemps();
                 updateHeaderSeparators();
+                if (!opts || !opts.back) {
+                    var firstApp = appsVisible() && UI.children($('apps-row'))[0];
+                    if (firstApp) UI.focusOn(firstApp);
+                }
             },
+            onLeave: cancelSettingsUp,
             hints: function () {
                 if (rearrange.active) {
                     var movingQuickItem = rearrange.kind === 'quick' && rearrange.items
@@ -3089,9 +3157,7 @@
                     else ok = (Music.isPlaying && Music.isPlaying()) ? 'Pause' : 'Play';
                 } else if (item && item.kind === 'input') ok = 'Switch';
                 else if (item && (item.kind === 'add-console' || item.kind === 'quick-pick-add')) ok = 'Add';
-                // ▲ Settings only when Up from gear/music opens Settings (not from apps/consoles).
-                var hints = [['OK', ok]];
-                if (isTopChrome(el)) hints.push(['▲', 'Settings']);
+                var hints = [['OK', ok], ['Hold ▲', 'Settings']];
                 var rail = item && ['input', 'quick-pick', 'quick-pick-add', 'quick-all-apps'].indexOf(item.kind) >= 0
                     ? $('inputs-row')
                     : (item && ['app', 'tvsettings', 'all'].indexOf(item.kind) >= 0 ? $('apps-row') : null);
@@ -3106,7 +3172,6 @@
                 if (window.Music && Music.barVisible()) {
                     top.push($('music-btn-prev'), $('music-btn-play'), $('music-btn-next'));
                 }
-                top.push($('gear'));
                 var rowsOut = [top];
                 if (appsVisible()) rowsOut = rowsOut.concat(appsFocusRows());
                 var inputsSection = $('inputs-section');
@@ -3125,8 +3190,7 @@
                 }
                 return true;
             },
-            // ▲ hint is Settings: from apps/consoles Up still moves to the top row; on the top
-            // row (gear / music) Up opens Settings instead of doing nothing at the edge.
+            // Hold ▲ is handled separately; a tap performs normal row navigation.
             // Hold OK on an app/console starts rearrange; while moving, ◀▶ swap and OK places.
             onKey: function (k) {
                 if (rearrange.active) {
@@ -3164,16 +3228,10 @@
                     }
                     return false;
                 }
-                if (k !== KEY.UP) return false;
-                var el = document.querySelector('#home .focused');
-                if (isTopChrome(el)) {
-                    UI.show('settings');
-                    return true;
-                }
                 return false;
             },
             onFocus: function (el) {
-                resetGearIdleTimer();
+                resetHomeIdleTimer();
                 if (window.Music) {
                     if (isMusicControl(el)) Music.showFull();
                     else if (Music.releaseFull) Music.releaseFull();
@@ -3182,10 +3240,9 @@
                 if (UI.refreshHints) UI.refreshHints();
             }
         });
-        $('gear')._item = { kind: 'settings' };
 
         document.addEventListener('keydown', function () {
-            if (UI.isVisible('home')) resetGearIdleTimer();
+            if (UI.isVisible('home')) resetHomeIdleTimer();
         });
 
         document.addEventListener('keyup', function (e) {
@@ -3237,7 +3294,7 @@
                 var log = $('lab-log');
                 return UI.children($('lab-list')).map(function (li) { return [li, log]; });
             },
-            activate: function (item) { if (item && item.run) item.run(); },
+            activate: function (item, el) { if (item && item.run) item.run(el); },
             onFocus: function () { UI.refreshHints(); },
             onKey: function (k) {
                 var log = $('lab-log');
@@ -3275,6 +3332,7 @@
 
     function init() {
         registerKeys();
+        registerSettingsHold();
         registerViews();
         registerQuickPickManage();
         registerConsoleManage();
@@ -3291,8 +3349,8 @@
         updateSystemStats();
         setInterval(updateClock, 10000);
         setInterval(tickSystemStats, SYS_REFRESH_MS);
-        // Refresh the local installed-app catalog while background-support keeps the WebView warm.
-        // Avoid HDMI/screen saver; hidden results are cached and painted only when we resume.
+        // Refresh the installed-app catalog only while Home is foregrounded.
+        // Defer periodic scans during Settings, HDMI, screen saver, or another foreground app.
         setInterval(refreshAppsIfDue, 60 * 1000);
         if (window.Weather) {
             Weather.onUpdate(function () {
@@ -3303,9 +3361,10 @@
         renderLab();
         function refreshHeaderMeasurements() {
             fitHeaderClock();
+            fitWeatherDetail();
             fitWeekTemps();
+            fitHeaderPair();
             updateHeaderPlate();
-            alignMusicToStats();
             UI.updateCornerClock();
         }
         window.addEventListener('resize', refreshHeaderMeasurements);
@@ -3350,7 +3409,8 @@
                 if (window.Weather) Weather.refresh();
                 if (UI.isVisible('home')) Wallpaper.homeShown();
             }, 250);
-            if (Date.now() - state.lastFetch > REFRESH_AFTER_MS) setTimeout(loadApps, 1500);
+            if (UI.isVisible('home') && state.lastFetch &&
+                    Date.now() - state.lastFetch > REFRESH_AFTER_MS) setTimeout(loadApps, 1500);
         });
         // With a cache, let the first frames and key presses through before the slow app list.
         setTimeout(loadApps, cached ? 2000 : 0);
@@ -3361,6 +3421,7 @@
     window.Home = {
         init: init,
         apps: function () { return state.apps; },
+        isRearranging: function () { return rearrange.active; },
         homeItems: homeItems,
         setHomeItems: setHomeItems,
         inputs: inputs,

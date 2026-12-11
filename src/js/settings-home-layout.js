@@ -7,7 +7,7 @@
     var $ = UI.$;
     var el = UI.el;
     var KEY = UI.KEY;
-    var HOLD_MS = 600;
+    var HOLD_MS = 400;
     var ITEMS = [
         { key: 'clock', label: 'Clock' },
         { key: 'weather', label: 'Weather' },
@@ -161,6 +161,7 @@
                         return true;
                     }
                     holdFired = false;
+                    if (window.HoldRing) HoldRing.start(HOLD_MS);
                     holdTimer = setTimeout(function () {
                         holdTimer = null;
                         holdFired = true;

@@ -25,6 +25,7 @@ const types = {
     '.webp': 'image/webp',
     '.svg': 'image/svg+xml',
     '.woff2': 'font/woff2',
+    '.mp4': 'video/mp4',
     '.xml': 'application/xml'
 };
 
@@ -244,8 +245,32 @@ createServer(async (req, res) => {
         return;
     }
 
-    if (path === '/api/live/radiorecord') {
-        await proxyJson(res, 'https://www.radiorecord.ru/api/stations/');
+    if (path === '/api/somafm-now-playing') {
+        const channel = u.searchParams.get('channel') || '';
+        if (!/^[a-z0-9_-]{1,60}$/.test(channel)) { res.writeHead(400).end(); return; }
+        await proxyJson(res, 'https://somafm.com/songs/' + encodeURIComponent(channel) + '.json',
+            { 'User-Agent': 'Arn0Plus/0.9.14' });
+        return;
+    }
+
+    if (path === '/api/radio-browser') {
+        const mirrors = ['https://de1.api.radio-browser.info', 'https://fi1.api.radio-browser.info',
+            'https://de2.api.radio-browser.info'];
+        const index = Number(u.searchParams.get('mirror') || 0);
+        const apiPath = u.searchParams.get('path') || '';
+        if (!Number.isInteger(index) || !mirrors[index] ||
+            !/^\/json\/(stations\/search|countries|tags|stats|url\/[a-f0-9-]{36})(\?[^#]*)?$/.test(apiPath)) {
+            res.writeHead(400).end('Unsupported radio directory request');
+            return;
+        }
+        const target = new URL(apiPath, mirrors[index]);
+        if (target.origin !== mirrors[index]) { res.writeHead(400).end(); return; }
+        if (!target.pathname.startsWith('/json/url/') && target.pathname !== '/json/stats') {
+            const requestedLimit = Number(target.searchParams.get('limit') || 50);
+            target.searchParams.set('limit', String(Number.isInteger(requestedLimit)
+                ? Math.max(1, Math.min(50, requestedLimit)) : 50));
+        }
+        await proxyJson(res, target.toString(), { 'User-Agent': 'Arn0Plus/0.9.14' });
         return;
     }
 
@@ -264,6 +289,12 @@ createServer(async (req, res) => {
         // Hard-lock SFW on search; detail fetch is still SFW-only in-app.
         if (target.pathname === '/api/v1/search') target.searchParams.set('purity', '100');
         await proxyJson(res, target.toString());
+        return;
+    }
+
+    if (path.startsWith('/$WEBAPIS/')) {
+        // Samsung's webapis.js only exists on the TV; the mock in js/tizen-mock.js stands in.
+        res.writeHead(200, { 'Content-Type': 'text/javascript' }).end('/* provided by the TV */');
         return;
     }
 

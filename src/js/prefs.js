@@ -61,7 +61,11 @@
                 delay: '5m',            // see Screensaver.DELAYS
                 photoEvery: '75s',      // see Screensaver.PHOTO_EVERY
                 dark: '15m',            // see Screensaver.DARK_AFTER
-                chromeHide: '20s',      // see Screensaver.CHROME_HIDE (caption/music/legend fade; clock stays)
+                chromeHide: '20s',      // see Screensaver.CHROME_HIDE (caption/music/legend fade)
+                renderTest: [],         // Lab: render variants to try on the TV (see Screensaver.actions)
+                keepAwake: false,       // hold the TV's own (OLED) screen saver off while ours shows pictures
+                screenOff: false,       // when the saver goes black, ask Vetro to really turn the screen off (Picture Off)
+                clock: 'fade',          // 'fade' (fades a few seconds after the text) | 'keep' (stays until dark)
                 pan: true,              // Ken Burns drift / portrait zoom
                 panSpeed: 'normal',     // 'slow' | 'normal' | 'fast' (amount is auto from image vs stage)
                 blur: true              // letterbox blur fill (portrait contain)
@@ -81,7 +85,10 @@
                 playing: false,
                 volume: musicSeed.volume || 'med',          // Music.VOLUMES key: low | med | high
                 source: musicSeed.source || 'random',       // 'radio' | 'random' | 'playlist'
-                radioId: musicSeed.radioId || 'rrdeep', // Music.STATIONS id, 'custom:<id>' (Your list) or 'somafm:<id>'
+                radioId: musicSeed.radioId || '', // 'rb:<uuid>', 'custom:<id>' or 'somafm:<id>'
+                browserSelected: null, // Last directory station with a validated stream snapshot
+                radioTags: [],        // Radio Browser: mix stations matching any selected tag
+                radioCustomTags: [],  // Saved custom tags shown only inside Radio Browser
                 radioCustomUrl: musicSeed.radioCustomUrl || '',
                 // Last ice host that played (e.g. https://ice2.somafm.com/) — tried first next time.
                 radioGoodHost: musicSeed.radioGoodHost || '',

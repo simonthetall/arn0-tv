@@ -35,6 +35,7 @@ function setup({ homeVisible = true, inSettings = false, headerClock = true, sho
     const now = new Date('2026-12-06T22:24:00Z');
     const calls = [];
     const context = {
+        current: inSettings ? 'screensaver-settings' : 'home',
         $: (id) => nodes[id],
         fitCornerClock: () => {},
         Prefs: { get: () => prefs },
@@ -117,13 +118,13 @@ test('older preferences without a clock entry keep the default Home clock', () =
     assert.equal(visible(ctx), false);
 });
 
-test('corner sizing keeps separate Home and Settings scales at any preview size', () => {
+test('corner sizing keeps separate Home and Settings scales independent of resource/music positions', () => {
     for (const stageScale of [0.5, 1]) {
-        for (const musicTop of [52, 68]) {
+        for (const musicTop of [32, 68]) {
             const properties = {};
             const meta = { minHeight: '51px' };
             const nodes = {
-                'home-system': { top: '16px' },
+                'home-system': { top: '254px' },
                 'music-bar': { top: musicTop + 'px', querySelector: () => meta },
                 stage: { offsetHeight: 1080, getBoundingClientRect: () => ({ height: 1080 * stageScale }) }
             };
@@ -139,8 +140,8 @@ test('corner sizing keeps separate Home and Settings scales at any preview size'
                 vm.runInNewContext(fitSource + '\nfitCornerClock(corner, inSettings);', {
                     $: (id) => nodes[id], getComputedStyle: (node) => node, corner, inSettings
                 });
-                assert.equal(corner.style.top, '16px');
-                const targetHeight = (musicTop + 51 - 16) * (inSettings ? 0.92 : 1.25);
+                assert.equal(corner.style.top, (inSettings ? 16 : musicTop) + 'px');
+                const targetHeight = 87 * (inSettings ? 1.288 : 1.25);
                 assert.equal(corner.style.height, targetHeight + 'px');
                 assert.equal(Number(properties['--corner-clock-scale']), targetHeight / 200);
             }

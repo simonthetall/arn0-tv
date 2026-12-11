@@ -234,13 +234,12 @@ h1, h2 {
  * (536 + 36 gutter + 536 + 36 + 536 = 1680, same as .row-viewport).
  */
 #home {
-    /* Soft plate under clock / weather / music / gear — kept very light so the wallpaper reads
+    /* Soft plate under clock / weather / music — kept very light so the wallpaper reads
        through clearly. */
     --home-plate: rgba(32, 38, 52, 0.06);
 }
 
-#home.header-plate-off .clock::before,
-#home.header-plate-off .gear:not(.focused) {
+#home.header-plate-off .clock::before {
     background: transparent;
     box-shadow: none;
 }
@@ -284,7 +283,9 @@ h1, h2 {
 
 /* Header sizes stay fixed; Compact only changes its position. */
 #home {
-    --solo-row-width: 412px;
+    --solo-row-width: 480px;
+    --home-clock-visible-drop: 0px;
+    --home-clock-drop: var(--home-clock-visible-drop);
 }
 
 /* Fixed size in both modes; only the position follows the app row's midpoint. */
@@ -305,12 +306,12 @@ html.tiles-compact #home.header-pair .clock {
 
 /* Compact gets a gentler drop because its Apps row is still visible. */
 html.tiles-compact #home {
-    --home-clock-drop: 45px;
+    --home-clock-visible-drop: 45px;
     --home-music-drop: 8px;
 }
 
 /* Hiding Apps uses the full drop, including in Compact. Offsets never accumulate.
-   Resources, gear and shelves stay put in either mode. */
+   Resources and shelves stay put in either mode. */
 html #home.home-apps-hidden {
     --home-clock-drop: 120px;
     --home-music-drop: 16px;
@@ -352,10 +353,13 @@ html #home.home-apps-hidden {
     transition: background 40ms linear, box-shadow 40ms linear;
 }
 
-/* Only the clock moves to top-align with the weather block (the tallest zone, so it already
-   sits at the row's top) — music stays centered on the row as before. */
+#home .home-weather {
+    transform: translateY(-8px);
+}
+
+/* Center the complete time/date stack against weather at every size; music stays centered too. */
 .clock-main {
-    align-self: flex-start;
+    align-self: center;
 }
 
 
@@ -423,12 +427,11 @@ html #home.home-apps-hidden {
 
 #home.header-pair .clock-main,
 #home.header-pair .home-weather { align-items: center; }
-/* Optical balance: the clock is narrower than the forecast, so bring its text toward the divider. */
-#home.header-pair .clock-main > * { transform: translateX(24px); }
-#home.header-pair .clock-main.header-separator > * { transform: translateX(-24px); }
-/* Give the wider forecast a little more breathing room beside the divider. */
-#home.header-pair .home-weather > * { transform: translateX(-24px); }
-#home.header-pair .home-weather.header-separator > * { transform: translateX(24px); }
+/* Keep the time/date stack centered in its own zone at every clock size. */
+#home.header-pair .clock-main > *,
+#home.header-pair .home-weather > * {
+    transform: translateX(var(--home-zone-content-shift-x, 0px));
+}
 #home.header-pair #time,
 #home.header-pair .home-wx-detail { text-align: center; }
 #home.header-pair .home-wx-week {
@@ -440,10 +443,10 @@ html #home.home-apps-hidden {
 /* Out of the flex flow: starting music never moves the clock or stretches the forecast. */
 #home .music-bar {
     position: absolute;
-    top: calc(52px + var(--home-music-drop, 0px));
+    top: calc(32px + var(--home-music-drop, 0px));
     left: auto;
-    right: calc(var(--home-resources-right, 24px) + var(--music-right, 0px));
-    width: min(var(--music-row-width, var(--solo-row-width)), var(--solo-row-width));
+    right: var(--edge);
+    width: var(--solo-row-width);
     justify-content: flex-start;
     padding: 0;
     gap: 0;
@@ -456,59 +459,55 @@ html.tiles-compact #home .music-bar {
 #home .music-meta {
     flex: 1 1 0;
     width: 0;
-    max-width: calc(100% - 144px); /* Three 36px controls, two 6px gaps, and 24px before text. */
-    min-height: 51px;
+    max-width: calc(100% - 172px); /* Three 44px controls, two 8px gaps, and 24px before text. */
+    min-height: 60px;
     margin-left: 24px;
 }
 
 #home .music-controls {
-    gap: 6px;
+    gap: 8px;
     transform: translateX(8px);
 }
 
 #home .music-btn {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
 }
 
 #home .music-btn svg {
-    top: 8px;
-    left: 8px;
-    width: 20px;
-    height: 20px;
+    top: 10px;
+    left: 10px;
+    width: 24px;
+    height: 24px;
 }
 
 #home .music-now-title {
-    font-size: 20px;
+    font-size: 24px;
     font-weight: 600;
 }
 
 #home .music-now-artist {
-    font-size: 17px;
+    font-size: 20px;
     font-weight: 400;
 }
 
-/* Settings → Appearance → System stats (off by default): a single plain-text line, above the
-   clock/weather/music plate (which starts at top: 88px), right-aligned to the plate's own right
-   edge (not the screen edge) so it reads as belonging to it — no card, no background. */
+/* Optional resources stay at the screen's right edge and follow the bottom of the
+   clock/weather text, excluding plate padding. No card or continuously animated UI. */
 .home-system {
     position: absolute;
-    top: 16px;
-    right: var(--home-resources-right, 24px);
+    top: var(--home-resources-top, 254px);
+    right: 10px;
     width: max-content;
     box-sizing: border-box;
-    padding-left: 24px;
     display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    font-size: 19px;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 20px;
+    line-height: 26px;
     font-weight: 500;
     color: var(--fg);
+    pointer-events: none;
     text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
-}
-
-.tiles-compact .home-system {
-    right: var(--home-resources-right, 24px);
 }
 
 .home-system.hidden {
@@ -523,46 +522,50 @@ html.tiles-compact #home .music-bar {
 }
 
 .home-sys-item {
-    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    min-height: 26px;
+    gap: 18px;
     white-space: nowrap;
-    padding: 0 16px;
 }
 
-/* Text lines up with the container edges whichever side the row is anchored to. */
-.home-sys-item:first-child { padding-left: 0; }
-.home-sys-item:last-child { padding-right: 0; }
-
-/* Thin rule between stats, same as the header zone separators. */
-.home-sys-item + .home-sys-item::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 18%;
-    bottom: 18%;
-    width: 1px;
-    background: rgba(220, 224, 232, 0.28);
+.home-sys-icon {
+    display: flex;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    opacity: 0.8;
 }
 
-.home-sys-label {
-    margin-right: 8px;
-    opacity: 0.9;
-}
+.home-sys-icon svg { width: 100%; height: 100%; }
 
-/* Quiet label, clear value. Each value keeps a minimum width so the stats don't shift as the
-   numbers change. */
+/* A simple two-column table: fixed icons, naturally sized complete values.
+   Keep one ordinary space before units; no forced unit columns or truncation. */
 .home-sys-value {
-    display: inline-block;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex: 1 0 auto;
+    min-width: 6.5ch;
+    min-height: 26px;
     color: var(--fg);
     font-variant-numeric: tabular-nums;
+    text-align: left;
 }
 
-#home-sys-cpu .home-sys-value { min-width: 3.4ch; }
-#home-sys-mem .home-sys-value { min-width: 6.2ch; }
-#home-sys-storage .home-sys-value {
-    min-width: 8.6ch;
-    text-align: right;
+.home-sys-dot {
+    display: block;
+    width: 1.5ch;
+    height: 1.5ch;
+    border-radius: 50%;
+    background: #89929f;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
 }
 
+.home-sys-item.normal .home-sys-dot { background: #76c991; }
+.home-sys-item.warn .home-sys-dot { background: #e0b34e; }
+.home-sys-item.critical .home-sys-dot { background: #e47575; }
 .home-sys-item.warn .home-sys-value { color: #e0a73e; }
 .home-sys-item.critical .home-sys-value { color: #e05a4e; }
 
@@ -597,7 +600,10 @@ html.tiles-compact #home .music-bar {
 .home-wx-now {
     display: flex;
     align-items: baseline;
+    justify-content: center;
+    width: 100%;
     gap: 10px;
+    white-space: nowrap;
 }
 
 .home-wx-icon {
@@ -606,33 +612,36 @@ html.tiles-compact #home .music-bar {
 
 .home-wx-icon svg {
     display: block;
-    width: 32px;
-    height: 36px;
+    width: 36px;
+    height: 40px;
     color: var(--fg);
 }
 
 .home-wx-temp {
-    font-size: 36px;
+    font-size: 40px;
     font-weight: 300;
     line-height: 1;
     color: var(--fg);
 }
 
 .home-wx-pipe {
-    font-size: 22px;
+    font-size: 24px;
     font-weight: 300;
     color: rgba(244, 245, 247, 0.45);
 }
 
 .home-wx-range {
-    font-size: 22px;
+    font-size: 24px;
     font-weight: 400;
     color: rgba(244, 245, 247, 0.78);
 }
 
 .home-wx-detail {
-    margin-top: 14px;
-    font-size: 22px;
+    width: 100%;
+    margin-top: 20px;
+    font-size: 24px;
+    font-weight: 500;
+    line-height: 1.2;
     color: rgba(244, 245, 247, 0.78);
     text-align: center;
 }
@@ -711,7 +720,7 @@ html.tiles-compact #home .music-bar {
 #inputs-section { top: 720px; }
 
 .shelf h2 {
-    margin-bottom: 26px;
+    margin-bottom: 12px;
     font-size: 22px;
     font-weight: 700;
     letter-spacing: 0.2em;
@@ -749,7 +758,7 @@ html.tiles-compact #home .music-bar {
 }
 
 /*
- * Small ▶ in the gear column, vertically centred on the tile rectangle
+ * Small ▶ in the right margin, vertically centred on the tile rectangle
  * (h2 + viewport top pad, height = tile).
  */
 .shelf > .row-more {
@@ -812,7 +821,7 @@ html.tiles-compact #home.home-apps-multi #inputs-section > .row-more {
 }
 
 /*
- * Two Home rows (Compact only): same clock/gear as one-row; shelves a bit lower.
+ * Two Home rows (Compact only): same clock position as one-row; shelves a bit lower.
  * Modest tile shrink; pads for scale + ring.
  */
 #home.home-apps-multi #apps-section {
@@ -1425,29 +1434,6 @@ html.tiles-compact .quick-home-badge {
 }
 
 
-/* Gear (Settings) */
-
-/* Centre in the strip after the plate: (plate → gear) == (gear → screen).
-   Vertically centred on the plate (top 88, ~224 tall → mid at 162). */
-.gear {
-    position: absolute;
-    top: 162px;
-    left: calc(var(--edge) + 1680px + (100% - var(--edge) - 1680px - 76px) / 2);
-    width: 76px;
-    height: 76px;
-    border-radius: 50%;
-    color: rgba(243, 244, 246, 0.78);
-    /* Same wash as the clock plate. */
-    background: var(--home-plate);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-    transition: opacity 220ms ease, box-shadow 40ms linear, color 40ms linear;
-}
-
-#home.gear-idle-hidden .gear:not(.focused) {
-    opacity: 0;
-    pointer-events: none;
-}
-
 #home .app.idle-focus-hidden .tile,
 #home .input.idle-focus-hidden .tile,
 #home .quick-item.idle-focus-hidden .quick-tile {
@@ -1473,33 +1459,6 @@ html.tiles-compact .quick-home-badge {
     color: var(--fg);
     box-shadow: none;
     transform: none;
-}
-
-#home .gear.idle-focus-hidden {
-    background: var(--home-plate);
-    color: rgba(243, 244, 246, 0.78);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-    transform: none;
-}
-
-.tiles-compact .gear {
-    left: calc(var(--edge) + 1628px + (100% - var(--edge) - 1628px - 76px) / 2);
-}
-
-.gear svg {
-    position: absolute;
-    top: 16px;
-    left: 16px;
-    width: 44px;
-    height: 44px;
-}
-
-/* Gear: same invert + ring as music play/next. */
-.gear.focused {
-    background: var(--fg);
-    color: var(--bg);
-    transform: none;
-    box-shadow: 0 0 0 4px var(--ring);
 }
 
 /* ---------- Home music (beside weather) ---------- */
@@ -1616,7 +1575,7 @@ html.tiles-compact .quick-home-badge {
 /*
  * Appearance → Focus (Home only). Settings / pop-up menus stay fixed and simple.
  * Both = scale + ring. Scale = grow only. Ring = outline only.
- * Gear / music ignore scale in every preset; both use the same invert/ring language.
+ * Music controls ignore scale in every preset and use the same invert/ring language.
  */
 .focus-ring .app.focused .tile,
 .focus-ring .input.focused .tile {
@@ -1628,8 +1587,7 @@ html.tiles-compact .quick-home-badge {
     transform: none;
 }
 
-.focus-ring .music-btn.focused,
-.focus-ring .gear.focused {
+.focus-ring .music-btn.focused {
     background: rgba(255, 255, 255, 0.08);
     color: var(--fg);
     box-shadow: 0 0 0 4px var(--ring);
@@ -1648,8 +1606,7 @@ html.tiles-compact .quick-home-badge {
         inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
-.focus-scale .music-btn.focused,
-.focus-scale .gear.focused {
+.focus-scale .music-btn.focused {
     box-shadow: none;
 }
 
@@ -2537,11 +2494,24 @@ html.tiles-compact .quick-home-badge {
 }
 
 #music-pick .setting-row .setting-label {
+    display: flex;
+    align-items: center;
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+#music-pick .music-pick-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#music-pick .radio-warning {
+    flex: none;
+    margin-left: 0.4em;
+    opacity: 0.85;
 }
 
 #music-pick .setting-value {
@@ -2623,6 +2593,8 @@ html.tiles-compact .quick-home-badge {
 /* Pop-up menu */
 
 .overlay {
+    /* Home weather/clock create raised layers; modal content must sit above all of them. */
+    z-index: 10;
     background: rgba(0, 0, 0, 0.55);
 }
 
@@ -2832,6 +2804,9 @@ html.tiles-compact .quick-home-badge {
     margin-right: 10px;
 }
 
+/* Search/rename can open above an existing pop-up; DOM order puts that pop-up later. */
+#rename { z-index: 30; }
+
 .dialog-title {
     margin-bottom: 20px;
     font-size: 34px;
@@ -3023,6 +2998,7 @@ html.preview, html.preview body {
  */
 .hints {
     position: absolute;
+    z-index: 35;
     left: 50%;
     right: auto;
     bottom: 22px;
@@ -3078,6 +3054,108 @@ html.preview, html.preview body {
     line-height: 36px;
 }
 
+/* Canvas mode: the photo is drawn on a canvas, which the TV composites as one texture instead of
+   tiles, and the <img> stays unused. A layer gets .ss-canvas when it is drawn that way. */
+.ss-photo-canvas {
+    display: none;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+}
+#screensaver .ss-photo.ss-canvas .ss-photo-canvas { display: block; }
+#screensaver .ss-photo.ss-canvas .ss-photo-img { display: none; }
+.ss-photo.portrait .ss-photo-canvas { transform-origin: center center; }
+.ss-photo.contain .ss-photo-canvas { will-change: transform; }
+
+/* Keep-awake clip (Settings → Screen saver): full screen but behind every layer, never visible. */
+#keep-awake {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1920px;
+    height: 1080px;
+    z-index: -1;
+    pointer-events: none;
+}
+
+/* Hold indicator: appears after a short delay so a plain tap never flashes it. Flat, no shadow. */
+.hold-ring {
+    position: absolute;
+    z-index: 37;
+    right: 24px;
+    bottom: 24px;
+    width: 48px;
+    height: 48px;
+    opacity: 0;
+    pointer-events: none;
+}
+.hold-ring.run { opacity: 1; animation: hold-ring-in 0.1s linear 0.12s backwards; }
+.hold-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.hold-ring circle { stroke-width: 5; }
+.hold-ring-track { fill: rgba(12, 14, 20, 0.75); stroke: rgba(255, 255, 255, 0.25); }
+.hold-ring-fill {
+    fill: none;
+    stroke: #fff;
+    stroke-linecap: round;
+    stroke-dasharray: 125.7;
+    stroke-dashoffset: 125.7;
+}
+.hold-ring.run .hold-ring-fill { animation: hold-ring-fill linear forwards; }
+@keyframes hold-ring-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes hold-ring-fill { to { stroke-dashoffset: 0; } }
+
+/* Guided tour card: flat, sits above the remote hints and below the toast and busy ring. */
+.guide {
+    position: absolute;
+    z-index: 36;
+    left: 50%;
+    bottom: 76px;
+    width: 980px;
+    margin-left: -490px;
+    box-sizing: border-box;
+    padding: 20px 28px 14px;
+    background: rgba(12, 14, 20, 0.97);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 14px;
+    color: var(--fg);
+}
+.guide.guide-top { bottom: auto; top: 40px; }
+.guide.guide-done { border-color: rgba(120, 220, 140, 0.8); }
+.guide.guide-done .guide-title::before { content: '\2713  '; }
+.guide.hidden { display: none; }
+.guide-count {
+    font-size: 16px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    opacity: 0.6;
+}
+.guide-title {
+    margin: 4px 0 8px;
+    font-size: 30px;
+    font-weight: 600;
+}
+.guide-text {
+    font-size: 22px;
+    line-height: 1.4;
+    opacity: 0.92;
+}
+.guide-keys {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 26px;
+    margin-top: 14px;
+    font-size: 17px;
+}
+.guide-foot {
+    display: flex;
+    gap: 8px 26px;
+    margin-left: auto;
+    opacity: 0.65;
+}
+
 /*
  * Render probe stage (Lab only). Deliberately breaks the performance rules above: that is the
  * point — these styles exist to measure what breaking them costs on this TV.
@@ -3128,7 +3206,7 @@ html.preview, html.preview body {
  * Screen saver.
  *
  * Only `transform` and `opacity` are animated, both on elements with their own layer, so the
- * drift and the crossfade should be composited rather than repainted. That follows the rule at
+ * drift and photo-to-photo crossfades should be composited rather than repainted. That follows the rule at
  * the top of this file but is not separately measured: the Lab probe times rAF intervals while
  * JavaScript mutates the stage, and these transitions are set once and then run without the
  * main thread, which that probe would report as a clean 60 fps whether or not the panel keeps
@@ -3148,6 +3226,8 @@ html.preview, html.preview body {
  *   [ side 400, centred in left 1fr ] [ mid 760, screen centre ] [ side 400, centred in right 1fr ]
  */
 #screensaver {
+    /* Keep screensaver captions/clock below shared pop-ups opened over this view. */
+    z-index: 0;
     background: #05060a;
     --ss-mid: 760px;
     --ss-side: 400px;
@@ -3158,6 +3238,13 @@ html.preview, html.preview body {
     --ss-time: 96px;
     --ss-suffix: 32px;
     --ss-floor: 48px;
+}
+
+/* During a Home/saver handoff the saver sits above Home's own stacking levels (clock, weather),
+   so the fully rendered saver can replace Home in one cut. */
+#screensaver.ss-fading {
+    z-index: 20;
+    will-change: opacity;
 }
 
 /*
@@ -3243,10 +3330,20 @@ html.preview, html.preview body {
     top: 160px;
     right: 36px;
     min-width: 360px;
+    max-width: 720px;
+    box-sizing: border-box;
     padding: 12px;
     border-radius: 14px;
-    background: rgba(10, 12, 18, 0.25);
+    background: rgba(10, 12, 18, 0.85);
     z-index: 50;
+}
+
+.ss-menu-title {
+    padding: 8px 18px 12px;
+    font-size: 21px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.75);
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 
 .ss-menu-row {
@@ -3337,6 +3434,10 @@ html.preview, html.preview body {
     transition: opacity 900ms linear;
 }
 
+#screensaver .ss-clock {
+    transition: opacity 900ms linear;
+}
+
 #screensaver.chrome-off .ss-caption,
 #screensaver.chrome-off .ss-scrim,
 #screensaver.chrome-off .ss-music,
@@ -3346,6 +3447,15 @@ html.preview, html.preview body {
 #screensaver.chrome-off .ss-provider {
     opacity: 0;
     pointer-events: none;
+}
+
+#screensaver.chrome-off:not(.caption-peek) .ss-caption .marquee-track,
+#screensaver.chrome-off:not(.music-peek) .ss-music .marquee-track {
+    animation-play-state: paused;
+}
+
+#screensaver.clock-off .ss-clock {
+    opacity: 0;
 }
 
 #screensaver.chrome-off.caption-peek .ss-caption,
@@ -3511,20 +3621,11 @@ html.preview, html.preview body {
     padding: 0 5px;
 }
 
-.ss-legend-key.ss-hold-direction {
-    font-weight: 800;
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    color: var(--fg);
-    border-color: rgba(255, 255, 255, 0.65);
-}
-
 .ss-legend-hold-label {
     font-weight: 700;
     color: var(--fg);
 }
 
-#screensaver.tone-dark .ss-hold-direction,
 #screensaver.tone-dark .ss-legend-hold-label {
     color: inherit;
 }
@@ -3575,10 +3676,6 @@ html.preview, html.preview body {
 }
 
 /* Transform is set inline for chrome-off horizontal burn-in drift (X only). */
-#screensaver.clock-hidden .ss-clock {
-    display: none;
-}
-
 .ss-clock {
     z-index: 5;
     display: flex;
