@@ -30,7 +30,7 @@ window.BRANDS = [
 	{ key: 'plutotv', match: /plutotv/i, mark: 'plutotv', bg: '#fff200', fg: '#fff' },
 	{ key: 'tubi', match: /tubi/i, mark: 'tubi', bg: '#500087', fg: '#ffff13' },
 	{ key: 'crave', match: /crave/i, mark: 'crave', bg: '#010742', fg: '#29c2f1' },
-	{ key: 'litefin', match: /litefin/i, mark: 'litefin', bg: '#e8e8e8', fg: 'fff' },
+	{ key: 'litefin', match: /litefin/i, mark: 'litefin', bg: '#000000', fg: 'fff' },
 	{ key: 'stacktv', match: /global/i, mark: 'stacktv', bg: '#36d122', fg: '#fff' },
 
     // Consoles / HDMI devices — `match` also drives logo-from-name on Rename.
