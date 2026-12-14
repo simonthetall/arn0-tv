@@ -41,7 +41,7 @@ window.BRANDS = [
 	{ key: 'britbox', match: /britbox/i, mark: 'britbox', bg: '#00182b', fg: '#a6e2f5' },	
 	{ key: 'fubo', match: /fubo/i, mark: 'fubo', bg: 'linear-gradient(0deg,#e3001b,#ff3a0b)', fg: '#fff' },
 	{ key: 'sportsnet', match: /rsportsnet/i, mark: 'sportsnet', bg: 'linear-gradient(135deg,#0b223e,#005db6)', fg: '#fff' },
-	{ key: 'amc', match: /amc/i, mark: 'amc', bg: '#0b1825', fg: '#00eee6' },
+	{ key: 'amc', match: /amc/i, mark: 'amc', bg: '#0b1825', fg: '#fff' },
 		
     
 	
