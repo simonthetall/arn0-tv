@@ -18,7 +18,7 @@
         app('org.tizen.tv-viewer', 'TV Viewer'),
         app('xvvl3S1TT1.TizenTubeStandalone', 'TizenTube'),
         app('com.samsung.tv.cobalt-yt', 'YouTube'),
-        app('sagfdsfgsdf.tsn', 'TSN'),
+        app('sagfdsfgs.tsn', 'TSN'),
         app('ojuyykhjik.fubo', 'fubo'),
         app('MCmYXNxgcu.paramount', 'Paramount+'),
         app('fghdfgh.hoopla', 'hoopla'),
@@ -28,8 +28,6 @@
         app('brt.britbox', 'britbox'),
         app('PlexMedia0.Plex', 'Plex'),
         app('DaznApp000.DAZN', 'DAZN'),
-        app('RtveTvApp0.RTVEPlay', 'RTVE Play'),
-        app('Atresplay0.atresplayer', 'atresplayer'),
         app('org.tizen.browser', 'Internet'),
         // Noise that the consumer filter should hide
         app('com.samsung.tv.ep-dataservice-app', 'ep-dataservice-app'),
