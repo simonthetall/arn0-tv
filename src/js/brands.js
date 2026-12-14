@@ -40,6 +40,7 @@ window.BRANDS = [
 	{ key: 'kodi', match: /kodi/i, mark: 'kodi', bg: '#0f2d3a', fg: '#fff' },
 	{ key: 'britbox', match: /britbox/i, mark: 'britbox', bg: '#00182b', fg: '#a6e2f5' },	
 	{ key: 'fubo', match: /fubo/i, mark: 'fubo', bg: 'linear-gradient(0deg,#e3001b,#ff3a0b)', fg: '#fff' },
+	{ key: 'sportsnet', match: /rsportsnet/i, mark: 'sportsnet', bg: 'linear-gradient(135deg,#0b223e,#005db6)', fg: '#fff' },
     // Consoles / HDMI devices — `match` also drives logo-from-name on Rename.
     { key: 'hdmi1', match: /hdmi\s*1\b/i, mark: 'hdmi1', bg: 'linear-gradient(135deg,#1e293b,#334155)', fg: '#fff' },
     { key: 'hdmi2', match: /hdmi\s*2\b/i, mark: 'hdmi2', bg: 'linear-gradient(135deg,#1e293b,#334155)', fg: '#fff' },

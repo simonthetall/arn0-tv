@@ -39,6 +39,8 @@ Trademarks belong to their owners; used here only to identify apps and devices.
 - britbox.svg https://commons.wikimedia.org/wiki/File:BritBox_2026.svg (BritBox and Sibling Rivalry Studio, Public domain, via Wikimedia Commons)
 - angel.svg https://commons.wikimedia.org/wiki/File:Angel_Logo.svg (Sombke99, Public domain, via Wikimedia Commons)
 - kodi.svg https://commons.wikimedia.org/wiki/File:Kodi-top-bottom.svg (XBMC Foundation, Public domain, via Wikimedia Commons)
+- sportsnet.svg https://www.tvchannellists.com/w/File:Sportsnet_East.svg (Rogers Sports and Media, Public domain, via TV Channel Lists)
+- amc.svg https://commons.wikimedia.org/wiki/File:AMC%2B_logo.png (Ardi3005, CC BY-SA 4.0, via Wikimedia Commons)
 - internet.svg: original globe mark for the TV browser tile (CC0)
 - tvsettings.svg: original gear mark for the TV Settings tile (CC0)
 - hdmi.svg, hdmi1.svg–hdmi4.svg: original HDMI plug + label marks for console tiles (CC0)
