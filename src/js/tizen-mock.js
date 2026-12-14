@@ -20,7 +20,7 @@
         app('com.samsung.tv.cobalt-yt', 'YouTube'),
         app('org.tizen.tsn', 'TSN'),
         app('org.tizen.fubo', 'fubo'),
-        app('MCmYXNxgcu.paramountplus', 'Paramount+'),
+        app('MCmYXNxgcu.paramount', 'Paramount+'),
         app('com.samsung.tv.hoopla', 'hoopla'),
         app('rJeHak5zRg.citytv', 'Citytv'),
         app('Jz7aUrV2Q4.angel', 'angel'),
