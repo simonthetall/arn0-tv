@@ -15,7 +15,16 @@
     var apps = [
         app('Arn0Lnchr0.Launcher', 'Arn0 Launcher'),
         app('com.samsung.tv.coba.livetv', 'Live TV'),
-        app('org.tizen.tv-viewer', 'TV Viewer'),
+        // Custom apps for testing SVG marks
+		app('test.crave', 'Crave'),
+		app('test.cbcgem', 'CBC Gem'),
+		app('test.litefin', 'Litefin'),
+		app('test.jellyfin', 'Jellyfin'),
+		app('test.tubi', 'Tubi'),
+		app('test.plutotv', 'Pluto TV'),
+		app('test.telustv', 'TELUS TV'),
+		app('test.stacktv', 'Global TV'),
+		app('org.tizen.tv-viewer', 'TV Viewer'),
         app('xvvl3S1TT1.TizenTubeStandalone', 'TizenTube'),
         app('com.samsung.tv.cobalt-yt', 'YouTube'),
         app('sagfdsfgs.tsn', 'TSN'),
