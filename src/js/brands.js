@@ -32,7 +32,14 @@ window.BRANDS = [
 	{ key: 'crave', match: /crave/i, mark: 'crave', bg: '#010742', fg: '#29c2f1' },
 	{ key: 'litefin', match: /litefin/i, mark: 'litefin', bg: '#000000', fg: '#fff' },
 	{ key: 'stacktv', match: /global/i, mark: 'stacktv', bg: '#36d122', fg: '#fff' },
-
+	{ key: 'tsn', match: /tsn/i, mark: 'tsn', bg: '#ffffff', fg: '#ef3e33' },
+	{ key: 'paramountplus', match: /paramount/i, mark: 'paramountplus', bg: '#0064ff', fg: '#fff' },
+	{ key: 'hoopla', match: /hoopla/i, mark: 'hoopla', bg: '#2050dd', fg: '#fff' },
+	{ key: 'citytv', match: /city/i, mark: 'citytv', bg: '#000000', fg: '#fff' },
+	{ key: 'angel', match: /angel/i, mark: 'angel', bg: '#000000', fg: '#fff' },
+	{ key: 'kodi', match: /kodi/i, mark: 'kodi', bg: '#0f2d3a', fg: '#fff' },
+	{ key: 'britbox', match: /brit/i, mark: 'britbox', bg: '#00182b', fg: '#a6e2f5' },	
+	{ key: 'fubo', match: /fubo/i, text: 'fubo', bg: 'linear-gradient(90deg,#e3001b,#ff3a0b)', fg: '#fff' },
     // Consoles / HDMI devices — `match` also drives logo-from-name on Rename.
     { key: 'hdmi1', match: /hdmi\s*1\b/i, mark: 'hdmi1', bg: 'linear-gradient(135deg,#1e293b,#334155)', fg: '#fff' },
     { key: 'hdmi2', match: /hdmi\s*2\b/i, mark: 'hdmi2', bg: 'linear-gradient(135deg,#1e293b,#334155)', fg: '#fff' },
