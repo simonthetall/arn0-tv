@@ -36,6 +36,7 @@
         app('com.mediaapps.kodi', 'KODI'),
         app('com.mediaapps.britbox', 'britbox'),
 		app('com.mediaapps.rsportsnet', 'SportsNet'),
+		app('com.mediaapps.amc', 'AMC+'),
         app('PlexMedia0.Plex', 'Plex'),
         app('DaznApp000.DAZN', 'DAZN'),
         app('org.tizen.browser', 'Internet'),
