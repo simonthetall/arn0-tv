@@ -42,7 +42,7 @@ window.BRANDS = [
 	{ key: 'fubo', match: /fubo/i, mark: 'fubo', bg: 'linear-gradient(0deg,#e3001b,#ff3a0b)', fg: '#fff' },
 	{ key: 'sportsnet', match: /rsportsnet/i, mark: 'sportsnet', bg: 'linear-gradient(135deg,#0b223e,#005db6)', fg: '#fff' },
 	{ key: 'amc', match: /amc/i, mark: 'amc', bg: '#0b1825', fg: '#fff' },
-	{ key: 'vetro', match: /vetro/i, mark: 'vetro', bg: '#000000', fg: '#fff' },	
+	{ key: 'vetro', match: /vetro/i, mark: 'vetro', bg: '#01125c', fg: '#fff' },	
     
 	
 	// Consoles / HDMI devices — `match` also drives logo-from-name on Rename.

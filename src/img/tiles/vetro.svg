@@ -14,7 +14,7 @@
    xmlns:cc="http://creativecommons.org/ns#"
    xmlns:dc="http://purl.org/dc/elements/1.1/">
   <title
-     id="title1">vetro</title>
+     id="title1">Vetro</title>
   <defs
      id="defs1" />
   <g
@@ -32,7 +32,7 @@
     <rdf:RDF>
       <cc:Work
          rdf:about="">
-        <dc:title>vetro</dc:title>
+        <dc:title>Vetro</dc:title>
       </cc:Work>
     </rdf:RDF>
   </metadata>
