@@ -37,7 +37,7 @@
         app('com.mediaapps.britbox', 'britbox'),
 		app('com.mediaapps.rsportsnet', 'SportsNet'),
 		app('com.mediaapps.amc', 'AMC+'),
-		app('com.mediaapps.vetrotv', 'Vetro'),
+		app('com.mediaapps.vetro', 'Vetro'),
         app('PlexMedia0.Plex', 'Plex'),
         app('DaznApp000.DAZN', 'DAZN'),
         app('org.tizen.browser', 'Internet'),
