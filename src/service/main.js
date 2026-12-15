@@ -2,15 +2,24 @@
 
 var http = require('http');
 var url = require('url');
-var VetroMemory = require('./vetro-memory.js');
-var VetroScreenOff = require('./vetro-screen-off.js');
+var VetroMemory = null;
+var VetroScreenOff = null;
 var sampleCpu = require('./cpu-total.js').createSampler();
+var systemStats = require('./system-stats.js').createReader();
+
+// Keep Home's local CPU companion independent of Vetro. Load the optional Vetro modules only when
+// a Vetro-backed route is actually requested, so a CPU request never needs Vetro code or connectivity.
+function loadVetroModules() {
+    if (!VetroMemory) VetroMemory = require('./vetro-memory.js');
+    if (!VetroScreenOff) VetroScreenOff = require('./vetro-screen-off.js');
+}
 var PORT = 8123;
 var CACHE_MS = 5000;
 var cache = {};
 var pending = {};
 
 function memory(port, force, callback) {
+    loadVetroModules();
     var key = port ? String(port) : 'auto';
     var cached = cache[key];
     if (!force && cached && Date.now() - cached.at < CACHE_MS) {
@@ -51,7 +60,7 @@ function isLoopbackHost(value) {
 
 function allowedOrigin(origin) {
     // Packaged Tizen widgets normally send "null". Reject ordinary websites even if a browser
-    // is pointed at the local port; the listener is loopback-only and serves just RAM figures.
+    // is pointed at the local port; the listener is loopback-only and serves local resource figures.
     return !origin || origin === 'null' || !/^https?:\/\//i.test(origin);
 }
 
@@ -78,6 +87,7 @@ var server = http.createServer(function (req, res) {
     var parsed = url.parse(String(req.url || ''), true);
     if (req.method === 'POST' && parsed.pathname === '/screen-off') {
         // Asks Vetro's "Arn0+" Shard to turn the screen off; see vetro-screen-off.js.
+        loadVetroModules();
         req.resume();
         var offPort = VetroMemory.normalizePort(parsed.query && parsed.query.port);
         if (offPort === null) {
@@ -89,16 +99,17 @@ var server = http.createServer(function (req, res) {
         });
         return;
     }
-    if (req.method === 'GET' && parsed.pathname === '/vetro-status') {
-        var statusPort = VetroMemory.normalizePort(parsed.query && parsed.query.port);
-        if (statusPort === null) {
+    if (req.method === 'POST' && parsed.pathname === '/screen-wake') {
+        // Best-effort notification after Arn0+ receives a key following Picture Off.
+        loadVetroModules();
+        req.resume();
+        var wakePort = VetroMemory.normalizePort(parsed.query && parsed.query.port);
+        if (wakePort === null) {
             json(res, 400, { ok: false, reason: 'invalid-port' }, origin);
             return;
         }
-        VetroScreenOff.status(statusPort, function (info) {
-            json(res, 200, info.found
-                ? { ok: true, port: info.port, agentConnected: info.agentConnected, shard: info.shard }
-                : { ok: false, reason: 'vetro-not-found' }, origin);
+        VetroScreenOff.wake(wakePort, function (reason) {
+            json(res, 200, reason ? { ok: false, reason: reason } : { ok: true }, origin);
         });
         return;
     }
@@ -107,7 +118,24 @@ var server = http.createServer(function (req, res) {
         return;
     }
     if (parsed.pathname === '/cpu') {
-        json(res, 200, sampleCpu(), origin);
+        var cpu = sampleCpu();
+        systemStats.read(function (stats) {
+            cpu.memory = stats.memory;
+            cpu.storage = stats.storage;
+            cpu.temperature = stats.temperature;
+            json(res, 200, cpu, origin);
+        });
+        return;
+    }
+    if (parsed.pathname === '/system') {
+        var systemCpu = sampleCpu();
+        systemStats.details(function (stats) {
+            json(res, 200, { ok: true, cpu: systemCpu, stats: stats }, origin);
+        });
+        return;
+    }
+    if (parsed.pathname === '/process-probe') {
+        json(res, 200, systemStats.processProbe(), origin);
         return;
     }
     if (parsed.pathname !== '/resources') {

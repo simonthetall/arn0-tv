@@ -1,7 +1,7 @@
 /*
- * Shared TV resource access. Home uses a lightweight all-core CPU endpoint plus Tizen memory/storage;
- * the resource details page explicitly requests Vetro for RAM totals and additional monitor metrics.
- * When Vetro is unavailable, memory falls back to Tizen's status (or N/A), never guessed bytes.
+ * Shared TV resource access. Home and Resource details prefer readings from the local companion,
+ * falling back to Tizen only where a companion reading is unavailable. Vetro is never required for
+ * ordinary resource monitoring.
  */
 (function () {
     'use strict';
@@ -243,8 +243,41 @@
         });
     }
 
+    function parseCompanionCpu(data) {
+        if (!data || data.ok !== true || data.source !== 'all-cores' ||
+                !finiteRange(data.load, 0, 1) || !finiteRange(data.coreCount, 1, 256) ||
+                Math.floor(data.coreCount) !== data.coreCount) return null;
+        var value = { load: data.load, coreCount: data.coreCount, source: 'all-cores' };
+        var memory = data.memory && data.memory.ok === true ? data.memory.value : null;
+        if (memory && finiteRange(memory.totalBytes, 1, Number.MAX_VALUE) &&
+                finiteRange(memory.availableBytes, 0, memory.totalBytes) &&
+                ['NORMAL', 'WARNING', 'CRITICAL'].indexOf(memory.status) >= 0) {
+            value.memory = {
+                totalBytes: memory.totalBytes,
+                availableBytes: memory.availableBytes,
+                status: memory.status
+            };
+        }
+        var storage = data.storage && data.storage.ok === true ? data.storage.value : null;
+        if (storage && finiteRange(storage.totalBytes, 1, Number.MAX_VALUE) &&
+                finiteRange(storage.availableBytes, 0, storage.totalBytes)) {
+            value.storage = {
+                totalBytes: storage.totalBytes,
+                availableBytes: storage.availableBytes,
+                usedPercent: finiteRange(storage.usedPercent, 0, 100) ? storage.usedPercent : null,
+                mount: String(storage.mount || '/opt').slice(0, 32)
+            };
+        }
+        var temperature = data.temperature && data.temperature.ok === true && data.temperature.value[0];
+        if (temperature && finiteRange(temperature.temperatureC, -20, 200)) {
+            value.temperatureC = temperature.temperatureC;
+        }
+        return value;
+    }
+
     var cpuPending = null;
     var cpuStartAt = null;
+    var cpuStaleServiceLogged = false;
 
     function readCpuTotal(warmRetry) {
         return new Promise(function (resolve) {
@@ -268,10 +301,9 @@
                     var data;
                     try { data = JSON.parse(xhr.responseText); }
                     catch (e) { finish({ ok: false, error: 'cpu-invalid-response' }); return; }
-                    if (data && data.ok === true && data.source === 'all-cores' &&
-                            finiteRange(data.load, 0, 1) && finiteRange(data.coreCount, 1, 256) &&
-                            Math.floor(data.coreCount) === data.coreCount) {
-                        finish({ ok: true, value: { load: data.load, coreCount: data.coreCount, source: 'all-cores' } });
+                    var companionCpu = parseCompanionCpu(data);
+                    if (companionCpu) {
+                        finish({ ok: true, value: companionCpu });
                     } else if (data && data.reason === 'warming-up' && warmRetry) {
                         settled = true;
                         setTimeout(function () { readCpuTotal(false).then(resolve); }, 300);
@@ -293,10 +325,23 @@
         if (cpuPending) return cpuPending;
         cpuPending = readCpuTotal(true).then(function (result) {
             var now = Date.now();
-            if (result.error !== 'cpu-service-unreachable' ||
+            // A 0.9.12 service is still listening on the loopback port after some in-place updates,
+            // but it has no /cpu route. Ask Tizen to launch the packaged service and retry, just as
+            // when the service is unreachable; throttle either recovery attempt to once per minute.
+            var staleRoute = result.error === 'cpu-http-404';
+            if ((!staleRoute && result.error !== 'cpu-service-unreachable') ||
                     (cpuStartAt !== null && now - cpuStartAt < 60000)) return result;
             cpuStartAt = now;
-            return startResourceBridge().then(function () { return readCpuTotal(true); });
+            return startResourceBridge().then(function () { return readCpuTotal(true); }).then(function (retry) {
+                if (staleRoute && retry.error === 'cpu-http-404') {
+                    if (!cpuStaleServiceLogged && DevLog && typeof DevLog.log === 'function') {
+                        cpuStaleServiceLogged = true;
+                        DevLog.log('Home CPU: old resource service still running after update; restart the TV to reload it');
+                    }
+                    return { ok: false, error: 'cpu-service-stale' };
+                }
+                return retry;
+            });
         }).then(function (result) {
             cpuPending = null;
             return result;
@@ -312,8 +357,22 @@
         var cpu = options.includeCpuTotal === true ? getCpuTotal() : getProp('CPU');
         return Promise.all([cpu, getProp('MEMORY'), getProp('STORAGE'), vetro]).then(function (res) {
             var vetroResources = res[3].resources;
+            var memory = res[1];
+            var storage = res[2];
+            var companion = res[0] && res[0].ok && res[0].value;
+            if (options.includeCpuTotal === true && companion && companion.memory) {
+                memory = { ok: true, value: companion.memory };
+            }
+            if (options.includeCpuTotal === true && companion && companion.storage) {
+                storage = { ok: true, value: { units: [{
+                    capacity: companion.storage.totalBytes,
+                    availableCapacity: companion.storage.availableBytes
+                }] } };
+            }
             return {
-                cpu: res[0], memory: res[1], storage: res[2],
+                cpu: res[0], memory: memory, storage: storage,
+                memorySource: companion && companion.memory ? 'companion' : 'tizen',
+                storageSource: companion && companion.storage ? 'companion' : 'tizen',
                 vetroMemory: vetroResources && vetroResources.memory,
                 vetroResources: vetroResources,
                 vetroError: res[3].error
@@ -326,28 +385,121 @@
         return (e.name || 'Error') + ': ' + (e.message || String(e));
     }
 
-    // Lab-only: ask the device directly whether CPU/MEMORY/STORAGE are actually implemented here,
-    // and what they return — same "ask the device" approach as platform-probe.js, since whether
-    // a documented aspect is really there varies by firmware and cannot be assumed from the spec.
-    function probe() {
-        DevLog.log('--- systeminfo probe start ---');
-        if (!window.tizen || !tizen.systeminfo) {
-            DevLog.log('  tizen.systeminfo is absent (browser preview, or the TV denied it)');
-            DevLog.log('--- systeminfo probe end ---');
-            return;
-        }
-        ['CPU', 'MEMORY', 'STORAGE'].forEach(function (aspect) {
+    function requestCompanionSystemStats(retries, endpoint, errorPrefix) {
+        endpoint = endpoint || '/system';
+        errorPrefix = errorPrefix || 'system';
+        return new Promise(function (resolve) {
+            var xhr;
+            var settled = false;
+            function finish(result, retry) {
+                if (settled) return;
+                settled = true;
+                if (retry && retries > 0) {
+                    setTimeout(function () {
+                        requestCompanionSystemStats(retries - 1, endpoint, errorPrefix).then(resolve);
+                    }, 300);
+                } else resolve(result);
+            }
             try {
-                tizen.systeminfo.getPropertyValue(aspect, function (value) {
-                    DevLog.log('  ' + aspect + ' -> ' + JSON.stringify(value));
-                }, function (e) {
-                    DevLog.log('  ' + aspect + ' threw ' + errText(e));
-                });
+                xhr = new XMLHttpRequest();
+                xhr.open('GET', 'http://127.0.0.1:8123' + endpoint, true);
+                xhr.timeout = 5000;
+                xhr.onload = function () {
+                    if (xhr.status !== 200) {
+                        finish({ ok: false, error: errorPrefix + '-http-' + xhr.status }, false);
+                        return;
+                    }
+                    try {
+                        var payload = JSON.parse(xhr.responseText || '');
+                        finish(payload && payload.ok === true ? { ok: true, value: payload } : {
+                            ok: false, error: payload && payload.reason || errorPrefix + '-invalid-response'
+                        }, false);
+                    } catch (e) {
+                        finish({ ok: false, error: errorPrefix + '-invalid-json' }, false);
+                    }
+                };
+                xhr.onerror = function () { finish({ ok: false, error: 'companion-unreachable' }, true); };
+                xhr.ontimeout = function () { finish({ ok: false, error: 'companion-timeout' }, true); };
+                xhr.send();
             } catch (e) {
-                DevLog.log('  ' + aspect + ' call itself threw ' + errText(e));
+                finish({ ok: false, error: errorPrefix + '-request-error' }, false);
             }
         });
-        DevLog.log('--- systeminfo probe end (async results above may lag this line) ---');
+    }
+
+    function localSystemStats() {
+        return requestCompanionSystemStats(0).then(function (result) {
+            if (result.ok || result.error !== 'companion-unreachable') return result;
+            return startResourceBridge().then(function () { return requestCompanionSystemStats(2); });
+        });
+    }
+
+    function localProcessProbe() {
+        return requestCompanionSystemStats(0, '/process-probe', 'process-probe').then(function (result) {
+            if (result.ok || result.error !== 'companion-unreachable') return result;
+            return startResourceBridge().then(function () {
+                return requestCompanionSystemStats(2, '/process-probe', 'process-probe');
+            });
+        });
+    }
+
+    function probeCompanionProcesses() {
+        DevLog.log('--- Companion process visibility probe start ---');
+        return localProcessProbe().then(function (result) {
+            if (!result.ok || !result.value || !result.value.ok) {
+                DevLog.log('  process probe unavailable -> ' + String(result && result.error ||
+                    result && result.value && result.value.reason || 'unknown'));
+            } else {
+                var stats = result.value.value || {};
+                DevLog.log('  service UID -> ' + String(stats.serviceUid == null ? 'unknown' : stats.serviceUid));
+                DevLog.log('  own stat/status readable -> ' + stats.selfCpuCountersReadable + '/' + stats.selfMemoryReadable);
+                DevLog.log('  other processes -> ' + stats.otherProcessesVisible + ' visible; checked ' +
+                    stats.checkedOtherProcesses + '; CPU counters ' + stats.otherCpuCountersReadable +
+                    '; RAM status ' + stats.otherMemoryReadable + (stats.scanLimited ? ' (scan limited)' : ''));
+                (stats.topByRss || []).forEach(function (entry) {
+                    DevLog.log('  top RSS process -> ' + entry.name + ': ' + bytes(entry.rssBytes) +
+                        ', CPU ' + (typeof entry.cpuPercent === 'number' ? entry.cpuPercent.toFixed(1) + '%' : 'waiting for next sample'));
+                });
+                DevLog.log('  app IDs not inspected; only process names and RSS are read');
+            }
+            DevLog.log('--- Companion process visibility probe end ---');
+        }, function (error) {
+            DevLog.log('  process probe failed -> ' + errText(error));
+            DevLog.log('--- Companion process visibility probe end ---');
+        });
+    }
+
+    function probeHomeCompanion() {
+        DevLog.log('--- Home companion stats probe start ---');
+        return getCpuTotal().then(function (result) {
+            var value = result && result.value;
+            if (result && result.ok && value) {
+                DevLog.log('  CPU -> load=' + result.value.load + ', cores=' + result.value.coreCount);
+            } else {
+                DevLog.log('  CPU unavailable -> ' + String(result && result.error || 'unknown'));
+            }
+            if (value && value.memory) {
+                DevLog.log('  RAM -> available=' + bytes(value.memory.availableBytes) +
+                    ' / ' + bytes(value.memory.totalBytes));
+            } else {
+                DevLog.log('  RAM unavailable from companion');
+            }
+            if (value && value.storage) {
+                DevLog.log('  Storage -> free=' + bytes(value.storage.availableBytes) +
+                    ' / ' + bytes(value.storage.totalBytes) + ' (' + value.storage.mount + ')');
+            } else {
+                DevLog.log('  Storage unavailable from companion');
+            }
+            if (value && typeof value.temperatureC === 'number') {
+                DevLog.log('  Temperature -> ' + Math.round(value.temperatureC) + ' °C');
+            } else {
+                DevLog.log('  Temperature unavailable from companion');
+            }
+            DevLog.log('--- Home companion stats probe end ---');
+        }, function (error) {
+            DevLog.log('  companion request failed -> ' + errText(error));
+            DevLog.log('--- Home companion stats probe end ---');
+        });
     }
 
     window.SystemInfo = {
@@ -356,9 +508,14 @@
         pct: pct,
         gbPair: gbPair,
         snapshot: snapshot,
+        localSystemStats: localSystemStats,
+        processVisibility: localProcessProbe,
         startService: startResourceBridge,
         actions: function () {
-            return [{ label: 'System info probe: CPU / Memory / Storage', run: probe }];
+            return [
+                { label: 'Home companion stats probe', run: probeHomeCompanion },
+                { label: 'Companion process visibility probe', run: probeCompanionProcesses }
+            ];
         }
     };
 })();

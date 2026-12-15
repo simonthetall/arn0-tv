@@ -2455,28 +2455,9 @@
     var labLogHooked = false;
 
     function renderLab() {
-        var actions = [
-            { label: 'Send installed app list to log', run: labDumpApps },
-            { label: 'Read raw HDMI metadata', run: labReadInputs },
-            { label: 'Open Samsung TV viewer only', run: function () { runLogged('Open TV viewer', Inputs.openViewer()); } }
-        ];
-        if (window.Sound) actions = actions.concat(Sound.actions());
-        if (window.Weather) actions = actions.concat(Weather.actions());
-        if (window.RenderProbe) actions = actions.concat(RenderProbe.actions());
-        if (window.Screensaver && Screensaver.actions) actions = actions.concat(Screensaver.actions());
+        var actions = [];
         if (window.PlatformProbe) actions = actions.concat(PlatformProbe.actions());
-        if (window.ScreenOff) actions = actions.concat(ScreenOff.actions());
         if (window.SystemInfo) actions = actions.concat(SystemInfo.actions());
-        if (window.Music) actions = actions.concat(Music.actions());
-        if (window.Subsonic) actions = actions.concat(Subsonic.actions());
-        if (window.LiveWallpaper) actions = actions.concat(LiveWallpaper.actions());
-        inputs().forEach(function (input) {
-            var item = { kind: 'input', hdmi: input.hdmi, label: input.label };
-            var name = input.label + ' (HDMI ' + input.hdmi + ')';
-            actions.push({ label: name + ': switch + viewer', run: function () { openInput(item, 'switch+viewer'); } });
-            actions.push({ label: name + ': switch only', run: function () { openInput(item, 'switch'); } });
-            actions.push({ label: name + ': inside launcher', run: function () { openInput(item, 'inapp'); } });
-        });
         var list = $('lab-list');
         list.innerHTML = '';
         UI.resetScroll(list);
@@ -2547,30 +2528,6 @@
         state.tvMode = false;
         document.documentElement.classList.remove('tv-mode');
         Inputs.hide().catch(function (err) { log('Hide input failed: ' + DevLog.errorText(err)); });
-    }
-
-    function labDumpApps() {
-        runLogged('App list', Apps.getInstalledApps()).then(function (apps) {
-            log('apps: ' + apps.length + ' total, ' + apps.filter(function (a) { return a.show; }).length + ' with show=true',
-                apps.map(Apps.describe));
-            UI.toast('Sent ' + apps.length + ' apps to the log');
-        }).catch(function () {});
-    }
-
-    function labReadInputs() {
-        runLogged('Inputs', Inputs.sources()).then(function (info) {
-            var fmt = function (list) { return (list || []).map(Inputs.describeSource).join(', ') || 'none'; };
-            var current = Inputs.current();
-            var rawSources;
-            var rawCurrent;
-            try { rawSources = JSON.stringify(info); } catch (e) { rawSources = String(info); }
-            try { rawCurrent = JSON.stringify(current); } catch (e2) { rawCurrent = String(current); }
-            log('VIDEOSOURCE raw: ' + rawSources);
-            log('Current source raw: ' + rawCurrent);
-            log('connected: ' + fmt(info.connected));
-            log('disconnected: ' + fmt(info.disconnected));
-            log('current: ' + Inputs.describeSource(current));
-        }).catch(function () {});
     }
 
     // ---------- Clock, data, lifecycle
@@ -2896,11 +2853,16 @@
         return (rounded < 10 && rounded % 1 ? rounded.toFixed(1) : String(rounded)) + ' GB';
     }
 
+    function memoryAvailableLabel(bytes) {
+        return storageFreeLabel(bytes);
+    }
+
     var SYS_ICONS = {
         CPU: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6"/>' +
             '<path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>',
         Memory: '<rect x="3" y="6" width="18" height="11" rx="2"/><path d="M7 10v3m5-3v3m5-3v3M6 17v3m4-3v3m4-3v3m4-3v3"/>',
-        Storage: '<path d="m5 4-2 9v6a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-6l-2-9zM3 13h18"/><path d="M16 17h2"/>'
+        Storage: '<path d="m5 4-2 9v6a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-6l-2-9zM3 13h18"/><path d="M16 17h2"/>',
+        Temperature: '<path d="M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0Z"/><path d="M12 12v5"/>'
     };
 
     function setSysItem(itemEl, fraction, label, value) {
@@ -2911,13 +2873,13 @@
         icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' +
             'stroke-linecap="round" stroke-linejoin="round">' + (SYS_ICONS[label] || '') + '</svg>';
         itemEl.appendChild(icon);
-        var displayValue = label === 'Memory' ? '' : value;
+        var displayValue = value;
         if (label === 'CPU') displayValue = displayValue.replace(/%$/, ' %');
         var display = el('span', 'home-sys-value', displayValue);
-        if (label === 'Memory') display.appendChild(el('span', 'home-sys-dot'));
         itemEl.appendChild(display);
         itemEl.setAttribute('role', 'img');
-        itemEl.setAttribute('aria-label', (label === 'Storage' ? 'Storage free' : label) + ': ' + value);
+        var accessibleLabel = label === 'Storage' ? 'Storage free' : (label === 'Memory' ? 'Memory available' : label);
+        itemEl.setAttribute('aria-label', accessibleLabel + ': ' + value);
         itemEl.className = 'home-sys-item' + (fraction != null ? (' ' + (sysLevelClass(fraction) || 'normal')) : '');
     }
 
@@ -2929,10 +2891,12 @@
         setSysItem($('home-sys-cpu'), cpuLoad, 'CPU', cpuLoad != null ? SystemInfo.pct(cpuLoad) : 'n/a');
 
         var mem = snap.memory;
-        var status = mem.ok && mem.value && mem.value.status;
+        var memValue = mem && mem.ok && mem.value;
+        var status = memValue && memValue.status;
         var knownStatus = ['NORMAL', 'WARNING', 'CRITICAL'].indexOf(status) >= 0;
         var memLevel = knownStatus ? (status === 'CRITICAL' ? 1 : (status === 'WARNING' ? 0.7 : 0)) : null;
-        var memoryValue = knownStatus ? (status.charAt(0) + status.slice(1).toLowerCase()) : 'Unknown';
+        var memoryValue = memValue && typeof memValue.availableBytes === 'number'
+            ? memoryAvailableLabel(memValue.availableBytes) : 'n/a';
         setSysItem($('home-sys-mem'), memLevel, 'Memory', memoryValue);
 
         var units = (snap.storage.ok && snap.storage.value && snap.storage.value.units) || [];
@@ -2949,6 +2913,15 @@
         setSysItem($('home-sys-storage'), storageLevel, 'Storage',
             usable ? storageFreeLabel(unit.availableCapacity) : 'n/a');
 
+        var temperature = cpu && cpu.ok && cpu.value && cpu.value.temperatureC;
+        var temperatureItem = $('home-sys-temp');
+        if (typeof temperature === 'number' && isFinite(temperature)) {
+            setSysItem(temperatureItem, null, 'Temperature', Math.round(temperature) + ' °C');
+        } else if (temperatureItem) {
+            temperatureItem.textContent = '';
+            temperatureItem.className = 'home-sys-item hidden';
+            temperatureItem.setAttribute('aria-label', '');
+        }
 
         // Once, not every tick: tells us from a real device whether this TV's sandboxed
         // systeminfo supports these aspects at all (see Settings → Advanced → System for detail).

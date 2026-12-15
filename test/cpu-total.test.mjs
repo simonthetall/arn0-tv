@@ -89,7 +89,12 @@ test('local /cpu endpoint samples total CPU without triggering Vetro requests', 
         require(name) {
             if (name === './vetro-memory.js') return { request() { vetroRequests++; } };
             if (name === './vetro-screen-off.js') return { run() { vetroRequests++; } };
-            if (name === './cpu-total.js') return { createSampler: () => () => ({ ok: true, load: 0.25, coreCount: 4 }) };
+            if (name === './system-stats.js') return { createReader: () => ({ read: done => done({
+                memory: { ok: true, value: { totalBytes: 1000, availableBytes: 500, status: 'NORMAL' } },
+                storage: { ok: true, value: { totalBytes: 4000, availableBytes: 2000, usedPercent: 50, mount: '/opt' } },
+                temperature: { ok: true, value: [{ name: 'SoC', temperatureC: 64 }] }
+            }) }) };
+            if (name === './cpu-total.js') return { createSampler: () => () => ({ ok: true, load: 0.25, coreCount: 4, source: 'all-cores' }) };
             return require(name);
         }
     };
@@ -99,7 +104,11 @@ test('local /cpu endpoint samples total CPU without triggering Vetro requests', 
     const base = `http://127.0.0.1:${context.server.address().port}`;
     const response = await fetch(base + '/cpu');
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).load, 0.25);
+    const payload = await response.json();
+    assert.equal(payload.load, 0.25);
+    assert.equal(payload.memory.value.availableBytes, 500);
+    assert.equal(payload.storage.value.availableBytes, 2000);
+    assert.equal(payload.temperature.value[0].temperatureC, 64);
     assert.equal(vetroRequests, 0);
     const refused = await fetch(base + '/cpu', { headers: { Origin: 'https://example.com' } });
     assert.equal(refused.status, 403);
@@ -110,8 +119,43 @@ test('local /cpu endpoint samples total CPU without triggering Vetro requests', 
     assert.equal(foreignHost, 403);
 });
 
+test('local /system serves extended companion readings without loading Vetro modules', async t => {
+    let vetroLoads = 0;
+    const source = readFileSync(new URL('../src/service/main.js', import.meta.url), 'utf8')
+        .replace('var PORT = 8123;', 'var PORT = 0;');
+    const readings = { loadAverage: { ok: true, value: [1, 2, 3] } };
+    const context = {
+        console,
+        require(name) {
+            if (name === './vetro-memory.js' || name === './vetro-screen-off.js') {
+                vetroLoads++;
+                throw new Error('Vetro modules must stay unloaded for local system readings');
+            }
+            if (name === './system-stats.js') return { createReader: () => ({
+                read(done) { done({ memory: { ok: false }, storage: { ok: false } }); },
+                details(done) { done(readings); },
+                processProbe() { return { ok: true, value: { otherCpuCountersReadable: 3 } }; }
+            }) };
+            if (name === './cpu-total.js') return { createSampler: () => () => ({ ok: true, load: 0.25, coreCount: 4 }) };
+            return require(name);
+        }
+    };
+    vm.runInNewContext(source, context);
+    await once(context.server, 'listening');
+    t.after(() => new Promise(resolve => { context.server.close(resolve); context.server.closeAllConnections(); }));
+    const response = await fetch(`http://127.0.0.1:${context.server.address().port}/system`);
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.cpu.load, 0.25);
+    assert.deepEqual(payload.stats.loadAverage.value, [1, 2, 3]);
+    const processProbe = await (await fetch(`http://127.0.0.1:${context.server.address().port}/process-probe`)).json();
+    assert.equal(processProbe.value.otherCpuCountersReadable, 3);
+    assert.equal(vetroLoads, 0);
+});
+
 test('local POST /screen-off runs the Vetro rule, answers with the reason, and refuses web pages and other methods', async t => {
     const runs = [];
+    const wakes = [];
     const source = readFileSync(new URL('../src/service/main.js', import.meta.url), 'utf8')
         .replace('var PORT = 8123;', 'var PORT = 0;');
     let outcome = null;
@@ -119,7 +163,11 @@ test('local POST /screen-off runs the Vetro rule, answers with the reason, and r
         console,
         require(name) {
             if (name === './vetro-memory.js') return { request() {}, normalizePort: value => (value ? Number(value) : 0) };
-            if (name === './vetro-screen-off.js') return { run(port, done) { runs.push(port); done(outcome); } };
+            if (name === './vetro-screen-off.js') return {
+                run(port, done) { runs.push(port); done(outcome); },
+                wake(port, done) { wakes.push(port); done(outcome); }
+            };
+            if (name === './system-stats.js') return { createReader: () => ({ read: done => done({ memory: { ok: false }, storage: { ok: false } }) }) };
             if (name === './cpu-total.js') return { createSampler: () => () => ({}) };
             return require(name);
         }
@@ -139,37 +187,19 @@ test('local POST /screen-off runs the Vetro rule, answers with the reason, and r
     assert.deepEqual(await response.json(), { ok: false, reason: 'no-rule' });
     assert.deepEqual(runs, [0, 9005]);
 
+    outcome = null;
+    response = await fetch(base + '/screen-wake?port=9010', { method: 'POST' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+    assert.deepEqual(wakes, [9010], 'the wake callback uses the saved Vetro port');
+
     const before = runs.length;
     response = await fetch(base + '/screen-off', { method: 'POST', headers: { Origin: 'https://example.com' } });
     assert.equal(response.status, 403, 'an ordinary web page cannot turn the screen off');
     response = await fetch(base + '/screen-off');
     assert.equal(response.status, 404, 'a GET is just an unknown route and never changes anything');
+    response = await fetch(base + '/screen-wake', { method: 'POST', headers: { Origin: 'https://example.com' } });
+    assert.equal(response.status, 403, 'an ordinary web page cannot notify Vetro');
     assert.equal(runs.length, before);
-});
-
-test('local GET /vetro-status says where Vetro is, whether its agent is connected and whether the Shard is ready, without any request to Vetro RAM routes', async t => {
-    let answer = null;
-    const source = readFileSync(new URL('../src/service/main.js', import.meta.url), 'utf8')
-        .replace('var PORT = 8123;', 'var PORT = 0;');
-    const context = {
-        console,
-        require(name) {
-            if (name === './vetro-memory.js') return { request() { throw new Error('no RAM request'); }, normalizePort: v => (v === 'x' ? null : (v ? Number(v) : 0)) };
-            if (name === './vetro-screen-off.js') return { status(port, done) { done(answer ? { found: true, port: answer.port, agentConnected: answer.agent, shard: answer.shard } : { found: false }); } };
-            if (name === './cpu-total.js') return { createSampler: () => () => ({}) };
-            return require(name);
-        }
-    };
-    vm.runInNewContext(source, context);
-    await once(context.server, 'listening');
-    t.after(() => new Promise(resolve => { context.server.close(resolve); context.server.closeAllConnections(); }));
-    const base = `http://127.0.0.1:${context.server.address().port}`;
-    answer = { port: 9005, agent: true, shard: 'ready' };
-    assert.deepEqual(await (await fetch(base + '/vetro-status')).json(), { ok: true, port: 9005, agentConnected: true, shard: 'ready' });
-    answer = { port: 9010, agent: false, shard: 'missing' };
-    assert.deepEqual(await (await fetch(base + '/vetro-status?port=9010')).json(), { ok: true, port: 9010, agentConnected: false, shard: 'missing' });
-    answer = null;
-    assert.deepEqual(await (await fetch(base + '/vetro-status')).json(), { ok: false, reason: 'vetro-not-found' });
-    assert.equal((await fetch(base + '/vetro-status?port=x')).status, 400);
-    assert.equal((await fetch(base + '/vetro-status', { headers: { Origin: 'https://example.com' } })).status, 403);
+    assert.equal(wakes.length, 1);
 });

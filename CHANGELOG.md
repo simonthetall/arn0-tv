@@ -1,9 +1,39 @@
 # Changelog
 
+## 0.9.17
+
+### Screensaver
+- Restore screensaver crossfades and decouple drift timing.
+
+### Diagnostics
+- Publish the opt-in Dev logs Vetro Shard with release packages for curated device-log exports.
+
+### Support
+- Add the Arn0+ Launcher Discord support link.
+- Document Vetro Shard installation and opt-in screen-off setup, plus how to report compatibility results.
+
+## 0.9.16
+
+### Screensaver
+- Add an opt-in Vetro-backed **Screen off** control to Screen saver settings. After the saver fades to black, the Shard turns off the panel; Vetro's port and an end-to-end Test are in the same setting block.
+- After Arn0+ receives a key following screen-off, notify the Shard so Vetro can report an awake state for future support and troubleshooting. This is best-effort because the TV may consume the key that wakes the panel.
+- Allow the Shard's bounded command time to finish before reporting a Vetro timeout, reducing false "root agent may be stuck" errors.
+
+### System
+- Show the current CPU frequency in Resource details.
+
 ## 0.9.15
 
 ### Backgrounds
 - Keep an unconfigured Unsplash or Immich source selected in **One source** mode so its provider-specific setup controls remain available. **Mix** continues to control the roster and rotation only.
+
+### Home
+- If the aggregate CPU endpoint returns 404 after an in-place update, relaunch the packaged companion once and retry the reading.
+- Prefer companion readings for aggregate CPU, available RAM and `/opt` free space; fall back to Tizen when a reading is unavailable.
+- Show available RAM as a number on Home instead of a status dot.
+
+### System
+- Restore Resource details using local companion readings only; show used RAM, per-core CPU and network rates from sample deltas.
 
 ## 0.9.14
 
