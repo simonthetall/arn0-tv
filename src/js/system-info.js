@@ -134,7 +134,7 @@
 
     function configuredVetroPort() {
         var prefs = window.Prefs && typeof window.Prefs.get === 'function' ? window.Prefs.get() : null;
-        var port = Number(prefs && prefs.appearance && prefs.appearance.vetroPort);
+        var port = Number(prefs && prefs.vetro && prefs.vetro.port);
         return isFinite(port) && Math.floor(port) === port && port >= 1024 && port <= 65535 ? port : 0;
     }
 
@@ -149,19 +149,73 @@
     }
 
     // on-boot does not guarantee that the service is running immediately after installing/updating
-    // the widget. Start our own packaged service before explicitly requested resource samples.
+    // the widget. Tizen 9/10 require wrt:service to start packaged web services reliably.
     function startResourceBridge() {
         var application = window.tizen && tizen.application;
-        if (window.__TIZEN_MOCK__ || !application || typeof application.launch !== 'function'
-            || typeof application.getCurrentApplication !== 'function') return Promise.resolve(null);
+        if (window.__TIZEN_MOCK__ || !application || typeof application.getCurrentApplication !== 'function') {
+            return Promise.resolve(null);
+        }
         return new Promise(function (resolve) {
             var settled = false;
-            var timer = setTimeout(function () { finish('service-start-timeout'); }, 3000);
+            var fallbackStarted = false;
+            var wrtAttempted = false;
+            var timer = null;
+            // The Lab log is the only place a TV-side start failure is visible: the calls themselves
+            // resolve either way. One line per attempt, throttled by the callers.
+            function note(message) {
+                if (DevLog && typeof DevLog.log === 'function') DevLog.log('Companion: ' + message);
+            }
             function finish(reason) {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
+                if (timer !== null) clearTimeout(timer);
+                note(reason ? 'not started (' + reason + ')' : '/cpu answered on 8123');
                 resolve(reason || null);
+            }
+            function waitUntilReady(remaining, onTimeout) {
+                if (settled) return;
+                var xhr;
+                try {
+                    xhr = new XMLHttpRequest();
+                    xhr.open('GET', 'http://127.0.0.1:8123/cpu', true);
+                    xhr.timeout = 1500;
+                    xhr.onload = function () {
+                        if (xhr.status === 200) finish(null);
+                        else retry();
+                    };
+                    xhr.onerror = retry;
+                    xhr.ontimeout = retry;
+                    xhr.send();
+                } catch (e) { retry(); }
+                function retry() {
+                    if (settled) return;
+                    if (remaining <= 1) onTimeout();
+                    else timer = setTimeout(function () { waitUntilReady(remaining - 1, onTimeout); }, 1000);
+                }
+            }
+            function startLegacyService(afterLaunch) {
+                if (fallbackStarted || settled) return;
+                fallbackStarted = true;
+                note('launching ' + afterLaunch.serviceId + ' with application.launch' +
+                    (wrtAttempted ? ' (fallback)' : ' (wrt:service unavailable)'));
+                if (typeof application.launch !== 'function') {
+                    finish('service-start-unavailable');
+                    return;
+                }
+                var launchTimer = setTimeout(function () { finish('service-start-timeout'); }, 3000);
+                try {
+                    application.launch(afterLaunch.serviceId, function () {
+                        clearTimeout(launchTimer);
+                        if (afterLaunch.pollAfterLaunch) waitUntilReady(5, function () { finish('service-start-timeout'); });
+                        else finish(null);
+                    }, function (error) {
+                        clearTimeout(launchTimer);
+                        finish('service-start-' + String(error && error.name || 'failed').toLowerCase());
+                    });
+                } catch (e) {
+                    clearTimeout(launchTimer);
+                    finish('service-start-' + String(e && e.name || 'failed').toLowerCase());
+                }
             }
             try {
                 var info = application.getCurrentApplication().appInfo;
@@ -170,8 +224,28 @@
                     finish('service-identity-unavailable');
                     return;
                 }
-                application.launch(packageId + '.svc', function () { finish(null); }, function (error) {
-                    finish('service-start-' + String(error && error.name || 'failed').toLowerCase());
+                var serviceId = packageId + '.svc';
+                var Service = window.arn0Service;
+                if (typeof Service !== 'function') {
+                    startLegacyService({ serviceId: serviceId, pollAfterLaunch: false });
+                    return;
+                }
+                try {
+                    wrtAttempted = true;
+                    note('starting ' + serviceId + ' with wrt:service');
+                    var startResult = new Service(serviceId).start();
+                    // Tizen 10 may leave this promise pending even after the service starts.
+                    if (startResult && typeof startResult.catch === 'function') {
+                        startResult.catch(function () {
+                            startLegacyService({ serviceId: serviceId, pollAfterLaunch: true });
+                        });
+                    }
+                } catch (e) {
+                    startLegacyService({ serviceId: serviceId, pollAfterLaunch: true });
+                    return;
+                }
+                waitUntilReady(10, function () {
+                    startLegacyService({ serviceId: serviceId, pollAfterLaunch: true });
                 });
             } catch (e) {
                 finish('service-start-' + String(e && e.name || 'failed').toLowerCase());
@@ -385,7 +459,7 @@
         return (e.name || 'Error') + ': ' + (e.message || String(e));
     }
 
-    function requestCompanionSystemStats(retries, endpoint, errorPrefix) {
+    function requestCompanionSystemStats(retries, endpoint, errorPrefix, timeoutMs) {
         endpoint = endpoint || '/system';
         errorPrefix = errorPrefix || 'system';
         return new Promise(function (resolve) {
@@ -396,14 +470,14 @@
                 settled = true;
                 if (retry && retries > 0) {
                     setTimeout(function () {
-                        requestCompanionSystemStats(retries - 1, endpoint, errorPrefix).then(resolve);
+                        requestCompanionSystemStats(retries - 1, endpoint, errorPrefix, timeoutMs).then(resolve);
                     }, 300);
                 } else resolve(result);
             }
             try {
                 xhr = new XMLHttpRequest();
                 xhr.open('GET', 'http://127.0.0.1:8123' + endpoint, true);
-                xhr.timeout = 5000;
+                xhr.timeout = timeoutMs || 5000;
                 xhr.onload = function () {
                     if (xhr.status !== 200) {
                         finish({ ok: false, error: errorPrefix + '-http-' + xhr.status }, false);
@@ -439,6 +513,56 @@
             if (result.ok || result.error !== 'companion-unreachable') return result;
             return startResourceBridge().then(function () {
                 return requestCompanionSystemStats(2, '/process-probe', 'process-probe');
+            });
+        });
+    }
+
+    function processVisibility(source) {
+        if (source !== 'vetro') {
+            return localProcessProbe().then(function (result) {
+                result.source = 'local';
+                return result;
+            });
+        }
+        var prefs = window.Prefs && typeof window.Prefs.get === 'function' ? window.Prefs.get() : null;
+        if (!prefs || !prefs.vetro || prefs.vetro.enabled !== true) {
+            return localProcessProbe().then(function (fallback) {
+                fallback.source = 'local-fallback';
+                fallback.vetroError = 'vetro-disabled';
+                return fallback;
+            });
+        }
+        var port = configuredVetroPort();
+        var endpoint = '/vetro-processes' + (port ? '?port=' + encodeURIComponent(port) : '');
+        return requestCompanionSystemStats(0, endpoint, 'vetro-processes', 15000).then(function (result) {
+            if (result.ok) {
+                result.source = 'vetro';
+                return result;
+            }
+            var vetroError = result.error || 'vetro-processes-unavailable';
+            return localProcessProbe().then(function (fallback) {
+                fallback.source = fallback.ok ? 'local-fallback' : 'unavailable';
+                fallback.vetroError = vetroError;
+                return fallback;
+            });
+        });
+    }
+
+    function vetroStatus() {
+        var prefs = window.Prefs && typeof window.Prefs.get === 'function' ? window.Prefs.get() : null;
+        if (!prefs || !prefs.vetro || prefs.vetro.enabled !== true) {
+            return Promise.resolve({ ok: false, reason: 'vetro-disabled' });
+        }
+        var port = configuredVetroPort();
+        var endpoint = '/vetro-status' + (port ? '?port=' + encodeURIComponent(port) : '');
+        function requestStatus() {
+            return requestCompanionSystemStats(0, endpoint, 'vetro-status', 18000);
+        }
+        return requestStatus().then(function (result) {
+            if (result.ok || result.error !== 'companion-unreachable') return result.ok
+                ? { ok: true, value: result.value } : { ok: false, reason: result.error };
+            return startResourceBridge().then(requestStatus).then(function (retry) {
+                return retry.ok ? { ok: true, value: retry.value } : { ok: false, reason: retry.error };
             });
         });
     }
@@ -509,7 +633,8 @@
         gbPair: gbPair,
         snapshot: snapshot,
         localSystemStats: localSystemStats,
-        processVisibility: localProcessProbe,
+        processVisibility: processVisibility,
+        vetroStatus: vetroStatus,
         startService: startResourceBridge,
         actions: function () {
             return [

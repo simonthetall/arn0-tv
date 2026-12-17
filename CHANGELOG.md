@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+### Home
+- All apps keeps hidden system helpers out by default, but **Show hidden apps** lets you explicitly include selected app IDs; the choice persists, stale IDs are pruned on refresh, and apps sharing a name remain separate.
+- App IDs containing `Test` inside a product name (such as Moonlight WebRTC) are no longer mistaken for test apps.
+
+## 0.9.18
+
+### Home
+- Direction keys move one item per press again: the app's hold repeat now waits 450 ms before starting, like the TV's own repeat, instead of moving twice on a slightly longer press (#117).
+- Appearance has a **Selection fade** switch (On by default): turn it Off to keep the selected Home tile highlighted instead of fading it after three seconds without input.
+- New **TV**, **TV Settings** and **PC** tile icons: the TV tile gets a TV mark, the TV Settings gear is now symmetric and rounded, and the PC tile gets a desktop monitor + tower mark.
+- **Mix** can be added as a Quick pick and shows a thumbnail from one of its enabled sources, without switching providers. Choosing it turns on Bing, NASA APOD and Wallhaven if fewer than two sources are on.
+- **Navidrome random tracks** can be added as a Quick pick from **Add Quick pick → Navidrome**, next to playlists.
+
+### Screensaver
+- When the screen saver text has faded, holding OK now opens the screen saver menu directly instead of needing a second press. A short tap still reveals the text and toggles play/pause.
+
+### Backgrounds
+- Wallhaven rotates across all selected topics and keeps each picture tied to its topic. Adding a topic keeps the pictures you have; removing or replacing topics drops pictures that are no longer selected, and stale in-flight requests are discarded.
+- Wallhaven leaves out anime and people pictures unless a topic explicitly asks for them.
+- Solid icon backgrounds are fully opaque.
+
+### System
+- **Settings → System → Vetro integration** is the one place for Vetro: a master switch (off by default for new installs; existing Screen off and Vetro ranking users stay on), the port, and an end-to-end screen-off test.
+- Screen off **On** is available only while Vetro and the Arn0+ Shard are connected.
+- Resource details has a direct Vetro rankings On/Off toggle. App rankings group processes by app ID and fall back to local data if Vetro does not answer within 8 seconds.
+
+### Companion
+- Home CPU, RAM and storage readings now start the packaged companion through Tizen's `wrt:service` API and wait for its local port before falling back to the older `application.launch` call. Fixes the companion not starting on some Tizen 9 and Tizen 10 TVs (#96).
+- The companion declares the Tizen web-service type and the background-service metadata Tizen 10's launcher requires for boot and auto-restart.
+- Lab logs report which start path ran and whether the local port answered.
+
+### Documentation
+- Making Arn0+ the TV Home button is supported only through Vetro; the setup guide and README say so. Added an active-development note.
+
 ## 0.9.17
 
 ### Screensaver

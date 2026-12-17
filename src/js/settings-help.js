@@ -25,7 +25,9 @@
                 'Removing an app from Home only removes its Home tile; it remains installed and available in ' +
                     'All apps. Removing a console or Quick pick removes that shortcut. Consoles can be added ' +
                     'again in Settings → Home & Appearance → Consoles; Quick picks can be added again from the + tile.',
-                'Hold OK on an app in All apps to add it to Home instead of launching it.'
+                'Hold OK on an app in All apps to add it to Home instead of launching it. The last All apps tile opens ' +
+                    'Show hidden apps; hold OK on an app there to keep it in All apps, or hold again to remove that choice. ' +
+                    'These choices use exact app IDs, so versions stay separate and removed apps disappear on Refresh.'
             ]
         },
         {
@@ -75,8 +77,9 @@
                     'Unsplash, and Immich. Unsplash needs an Access Key; Immich needs a shared album link.',
                 'Choose one Live source, or turn on Mix and select several. Mix rotates among the selected ' +
                     'sources without using the same source twice in a row.',
-                'Wallhaven can be filtered by topic. Unsplash can use a collection. Portrait photos can be ' +
-                    'skipped or allowed.',
+                'Wallhaven can use several topics at once. Results carry their topic: adding a topic keeps selected-topic pictures and ' +
+                    'fetches the new one; removing or replacing topics drops pictures no longer selected. Unsplash can use a collection. ' +
+                    'Portrait photos can be skipped or allowed.',
                 'Pin a Live photo to keep it available offline. From the screen saver, hold OK and choose ' +
                     'Keep this picture. You can also pin one from Background settings.',
                 'Wallpaper dimming has Off, Light, Medium, and Strong levels. It darkens the Home wallpaper, ' +
@@ -98,8 +101,8 @@
                     'name when song information is unavailable. Old Radio Record entries stay saved but cannot play.',
                 'On the Music page, go to Radio → Your list → Add custom stream URL. Use a ' +
                     'direct audio-stream address, not a web page, YouTube link, or playlist file.',
-                'The Home controls and radio Quick picks use the same Music settings. A Quick pick can start ' +
-                    'a station, SomaFM channel, playlist, or your full custom-stream list.',
+                'The Home controls and music Quick picks use the same Music settings. Quick picks can start ' +
+                    'a radio station, SomaFM channel, Navidrome random tracks, a playlist, or your full custom-stream list.',
                 'On Home, the music controls and track text stay together as one group. The group is centered ' +
                     'when the text is short, expands into available space as it grows, and scrolls the text ' +
                     'only when it no longer fits. Highlighting the controls keeps the current scroll position.'
@@ -160,9 +163,13 @@
                 'Advanced → Lab includes platform API inventory and render/environment probes in normal installs. They run only ' +
                     'when selected; render benchmarks briefly display a test scene. Results appear in the Lab log. Review model/firmware ' +
                     'details before sharing logs. Experimental power controls are not included in release builds.',
-                'Resource details reads CPU, RAM, swap, storage, network and system counters from Arn0+’s local companion. It does not need Vetro or the Shard.',
-                'Settings → System → Resource details shows per-core CPU, used RAM, swap/ZRAM, storage, network rates, load average, uptime and any available maximum CPU frequency/temperature readings. ' +
-                    'Start live samples every 5 seconds; Stop live pauses. Some readings, such as network rates and per-core percentages, appear after a second sample.'
+                'Resource details reads core CPU, RAM, swap, storage, network and system counters from Arn0+’s local companion. ' +
+                    'These readings do not need Vetro or the Shard. Top app rankings use the local process scan by default; you can ' +
+                    'optionally select Vetro for app attribution, with a local fallback if Vetro is unavailable.',
+                'Settings → System → Resource details shows per-core CPU, used RAM, swap/ZRAM, storage, network rates, load average, uptime ' +
+                    'and any available maximum CPU frequency/temperature readings. Toggle Vetro rankings on or off before starting live updates. ' +
+                    'Start live samples every 5 seconds; Stop live pauses. Some readings, such as network rates and per-core percentages, appear after a second sample. ' +
+                    'Settings → System → Vetro integration controls the shared Vetro switch, port and end-to-end screen-off test; Screen off and app attribution remain separate feature choices.'
             ]
         }
     ];

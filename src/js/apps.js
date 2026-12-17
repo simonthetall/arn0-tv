@@ -19,7 +19,9 @@
         'ZODRT12q2l.WebAccountExtension', 'ByJlgt0XeD.CastSettingsApp', 'tv6pbVMQFF.PrivacyChoices',
         '2022ePop01.SmartTV', 'w2VwCK465D.OTApp', 'J9fZJDMi1v.SecurityCenter'
     ];
-    var NOISE = /service|worker|preview|promotion|plugin|launcher|test|sdk|^ep[ -]|factory|daemon|dummy|agent|e-?manual|account|adplayer|privacy|security/i;
+    // Match "test" as a standalone name/id segment, not inside a legitimate product id such as
+    // Moonlight WebRTC's "MoonlightWebRTCTest".
+    var NOISE = /service|worker|preview|promotion|plugin|launcher|(^|[^a-z0-9])test($|[^a-z0-9])|sdk|^ep[ -]|factory|daemon|dummy|agent|e-?manual|account|adplayer|privacy|security/i;
 
     function withTimeout(promise, ms, what) {
         return new Promise(function (resolve, reject) {
@@ -148,10 +150,29 @@
         return out;
     }
 
+    function inclusionSet(ids) {
+        var out = Object.create(null);
+        (ids || []).forEach(function (id) { if (typeof id === 'string') out[id] = true; });
+        return out;
+    }
+
+    function visibleWithInclusions(apps, ids) {
+        var included = inclusionSet(ids);
+        return apps.filter(function (app) { return isConsumer(app) || included[app.id]; });
+    }
+
+    function hiddenWithInclusions(apps, ids) {
+        var included = inclusionSet(ids);
+        return apps.filter(function (app) { return !isConsumer(app) || included[app.id]; });
+    }
+
     // withBuiltins: also list TV Settings, which is an action rather than an installed app.
-    function allSorted(apps, showEverything, withBuiltins) {
+    // includeHidden is reserved for apps the user explicitly chose by exact id.
+    function allSorted(apps, showEverything, withBuiltins, includeHidden) {
         var items = apps
-            .filter(function (a) { return showEverything ? a.show : isConsumer(a); })
+            .filter(function (a) {
+                return includeHidden ? true : (showEverything ? a.show : isConsumer(a));
+            })
             .map(function (a) { return toItem(a, {}); });
         if (withBuiltins) items.push(tvSettingsItem({}));
         return items.sort(function (x, y) { return x.label.localeCompare(y.label); });
@@ -210,6 +231,8 @@
         launchable: launchable,
         curated: curated,
         allSorted: allSorted,
+        visibleWithInclusions: visibleWithInclusions,
+        hiddenWithInclusions: hiddenWithInclusions,
         isConsumer: isConsumer,
         describe: describe,
         launch: launch,

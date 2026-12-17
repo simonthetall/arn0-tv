@@ -33,12 +33,33 @@ test('store and numeric ids are still listed', () => {
     assert.equal(apps.isConsumer(app('3201907018807', 'YouTube')), true);
 });
 
-test('system reverse-domain ids, hidden apps and noise stay out', () => {
+test('hidden apps stay out, but a product id ending in Test is not a test app', () => {
+    const apps = appsApi();
+    const moonlight = app('MlWrtcTst1.MoonlightWebRTCTest', 'Moonlight WebRTC Client');
+    assert.equal(apps.isConsumer(moonlight), true);
+    assert.equal(apps.allSorted([moonlight], false)[0].id, moonlight.id);
+    assert.equal(apps.isConsumer(app('rJeHak5zRg.Spotify', 'Spotify', false)), false);
+    assert.equal(apps.allSorted([app('rJeHak5zRg.Spotify', 'Spotify', false)], true).length, 0);
+    assert.equal(apps.isConsumer(app('org.example.Test', 'Test App')), false);
+});
+
+test('explicit inclusion exposes only chosen hidden apps in the normal list', () => {
+    const apps = appsApi();
+    const visible = app('rJeHak5zRg.Spotify', 'Spotify');
+    const hidden = app('system.HiddenApp', 'Hidden App', false);
+    const other = app('org.tizen.volume-setting', 'Volume');
+    assert.deepEqual(apps.visibleWithInclusions([visible, hidden, other], [hidden.id]).map((x) => x.id),
+        [visible.id, hidden.id]);
+    assert.deepEqual(apps.hiddenWithInclusions([visible, hidden, other], [hidden.id]).map((x) => x.id),
+        [hidden.id, other.id]);
+});
+
+test('system reverse-domain ids, internal apps and noise stay out', () => {
     const apps = appsApi();
     assert.equal(apps.isConsumer(app('org.tizen.volume-setting', 'Volume')), false);
     assert.equal(apps.isConsumer(app('com.samsung.tv.ep-dataservice-app', 'Data')), false);
-    assert.equal(apps.isConsumer(app('org.omegatube.app', 'OmegaTube', false)), false);
     assert.equal(apps.isConsumer(app('org.example.updater-service', 'Updater Service')), false);
+    assert.equal(apps.isConsumer(app('adplatform.ADPlayer', 'ADPlayer')), false);
 });
 
 test('app items retain the installed version for icon/grid cache invalidation', () => {
@@ -55,4 +76,15 @@ test('Samsung Home is listed under its brand name, and TV Settings only when bui
     assert.deepEqual(plain.map((i) => i.label), ['OmegaTube', 'Samsung Home']);
     const withBuiltins = apps.allSorted(installed, false, true);
     assert.deepEqual(withBuiltins.map((i) => i.kind).sort(), ['app', 'app', 'tvsettings']);
+});
+
+
+test('saved app entries use exact IDs and keep same-name versions separate', () => {
+    const apps = appsApi();
+    const old = app('MlWrtcTst1.MoonlightWebRTCTest', 'Moonlight WebRTC Client');
+    const newer = app('MlWrtcNew01.MoonlightWebRTC', 'Moonlight WebRTC Client');
+    const stale = apps.curated([newer], { apps: [{ id: old.id, label: old.name }] });
+    assert.equal(stale.length, 0, 'a new id is not silently substituted for a stale selection');
+    const both = apps.allSorted([old, newer], true, false, true);
+    assert.deepEqual(both.map((item) => item.id), [old.id, newer.id]);
 });

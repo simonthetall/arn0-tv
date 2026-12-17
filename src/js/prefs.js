@@ -70,6 +70,11 @@
                 panSpeed: 'normal',     // 'slow' | 'normal' | 'fast' (amount is auto from image vs stage)
                 blur: true              // letterbox blur fill (portrait contain)
             },
+            vetro: {
+                enabled: false,         // global permission for optional Vetro-backed features
+                port: 0,                // Vetro service port: 0 = Auto
+                processRanking: false   // use Vetro's app-aware process list in Resource details
+            },
             // Seeded from config.js weather; Settings → Weather edits these.
             weather: {
                 place: 'auto',          // 'off' | 'auto' (IP detect) | 'custom'
@@ -121,10 +126,10 @@
                 names: 'always',        // app names under tiles: 'always' | 'focused' | 'never'
                 // Curated presets: scale+ring, scale only, or ring only.
                 focus: 'both',          // 'both' | 'scale' | 'ring'
+                selectionFade: true,    // Home: fade the selected tile after idle
                 tiles: 'comfortable',   // 'comfortable' | 'compact'
                 homeRows: 1,            // 1 = one row; 2 = two rows (Compact tiles only)
                 showSystem: false,      // Home: CPU/RAM/storage line, top-right (opt-in)
-                vetroPort: 0,            // Vetro monitor port: 0 = Auto
                 timezone: null,         // Fixed UTC offset in whole hours (-12..14) to override
                                         // Weather's place; null = automatic
                 timezoneDst: false,     // Adds 1h on top of `timezone` (fixed offsets have no DST)
@@ -139,7 +144,8 @@
             shelfMode: 'consoles',      // 'consoles' | 'quick' | 'hidden'; existing installs keep Consoles
             quickRows: 1,                // legacy; rows are no longer forced, kept for old saves
             quickPicks: [],              // app / radio / playlist / background shortcut definitions
-            quickAllAppsPosition: null   // Quick picks: null means after the last shortcut
+            quickAllAppsPosition: null,  // Quick picks: null means after the last shortcut
+            includedAppIds: []           // Apps explicitly included from All apps → Show hidden apps
         };
     }
 
@@ -185,10 +191,24 @@
                 merge(prefs.weather, saved.weather);
                 merge(prefs.music, saved.music);
                 merge(prefs.appearance, saved.appearance);
-                var vetroPort = Number(prefs.appearance.vetroPort);
-                if (!isFinite(vetroPort) || Math.floor(vetroPort) !== vetroPort || (vetroPort !== 0 && vetroPort < 1024) || vetroPort > 65535) {
-                    prefs.appearance.vetroPort = 0;
+                merge(prefs.vetro, saved.vetro);
+                var savedVetro = saved.vetro && typeof saved.vetro === 'object' ? saved.vetro : {};
+                var savedAppearance = saved.appearance && typeof saved.appearance === 'object' ? saved.appearance : {};
+                if (savedVetro.enabled === undefined) {
+                    prefs.vetro.enabled = saved.screensaver && saved.screensaver.screenOff === true ||
+                        savedAppearance.processSource === 'vetro';
                 }
+                if (savedVetro.port === undefined && savedAppearance.vetroPort !== undefined) {
+                    prefs.vetro.port = savedAppearance.vetroPort;
+                }
+                if (savedVetro.processRanking === undefined) {
+                    prefs.vetro.processRanking = savedAppearance.processSource === 'vetro';
+                }
+                var vetroPort = Number(prefs.vetro.port);
+                if (!isFinite(vetroPort) || Math.floor(vetroPort) !== vetroPort ||
+                        (vetroPort !== 0 && vetroPort < 1024) || vetroPort > 65535) prefs.vetro.port = 0;
+                prefs.vetro.enabled = prefs.vetro.enabled === true;
+                prefs.vetro.processRanking = prefs.vetro.processRanking === true;
                 // Migrate the old single clock alignment into three independently positioned slots.
                 var oldOrder = prefs.appearance.clockPosition === 'left'
                     ? { clock: 1, weather: 2, music: 3 }
@@ -251,11 +271,19 @@
                 if (saved.quickRows === 2) prefs.quickRows = 2;
                 if (Array.isArray(saved.quickPicks)) {
                     prefs.quickPicks = saved.quickPicks.filter(function (item) {
-                        return item && ['app', 'radio', 'radio-list', 'soma', 'playlist', 'background', 'live-provider', 'console', 'screensaver', 'samsung-home', 'tvsettings'].indexOf(item.type) >= 0;
+                        return item && ['app', 'radio', 'radio-list', 'soma', 'playlist', 'navidrome-random', 'background', 'live-provider', 'console', 'screensaver', 'samsung-home', 'tvsettings'].indexOf(item.type) >= 0;
                     }).slice(0, 23);
                 }
                 if (typeof saved.quickAllAppsPosition === 'number' && saved.quickAllAppsPosition >= 0) {
                     prefs.quickAllAppsPosition = Math.floor(saved.quickAllAppsPosition);
+                }
+                if (Array.isArray(saved.includedAppIds)) {
+                    var included = Object.create(null);
+                    prefs.includedAppIds = saved.includedAppIds.filter(function (id) {
+                        if (typeof id !== 'string' || !id.trim() || included[id]) return false;
+                        included[id] = true;
+                        return true;
+                    });
                 }
             } else {
                 var legacy = localStorage.getItem(LEGACY_WALLPAPER_KEY);

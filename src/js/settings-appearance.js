@@ -74,9 +74,16 @@
             {
                 title: 'Icon background',
                 key: 'iconBg',
-                note: 'Makes each tile\u2019s own colored backdrop more opaque, so it reads clearly ' +
-                    'instead of washing out against a bright or busy wallpaper.',
+                note: 'Makes each tile\u2019s own colored backdrop more opaque; Solid is fully opaque ' +
+                    'so it stays clear against any wallpaper.',
                 options: [['off', 'Off'], ['subtle', 'Subtle'], ['solid', 'Solid']]
+            },
+            {
+                title: 'Selection fade',
+                key: 'selectionFade',
+                note: 'Fades the selected Home tile after three seconds without input. ' +
+                    'Off keeps the selection highlighted.',
+                options: [[true, 'On'], [false, 'Off']]
             },
             {
                 title: 'Focus',
